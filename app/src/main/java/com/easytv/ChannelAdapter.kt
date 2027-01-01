@@ -3,16 +3,25 @@ package com.easytv
 import android.content.Context
 import android.graphics.Color
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 
 class ChannelAdapter(
     private val items: List<Channel>,
-    private val onClick: (Channel) -> Unit
+    private val onClick: (Channel, Int) -> Unit
 ) : RecyclerView.Adapter<ChannelAdapter.VH>() {
 
+    private var selectedIndex: Int = -1
+
     class VH(val textView: TextView) : RecyclerView.ViewHolder(textView)
+
+    fun setSelectedIndex(index: Int) {
+        if (selectedIndex == index) return
+        selectedIndex = index
+        notifyDataSetChanged()
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val context = parent.context
@@ -20,22 +29,15 @@ class ChannelAdapter(
         val tv = TextView(context).apply {
             layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                context.dp(56)
+                context.dp(52)
             )
-            textSize = 18f
+            textSize = 16f
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(context.dp(24), 0, context.dp(24), 0)
+            setPadding(context.dp(20), 0, context.dp(20), 0)
             isFocusable = true
             isSingleLine = true
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1A1A1A"))
-
-            setOnFocusChangeListener { view, hasFocus ->
-                view.setBackgroundColor(
-                    if (hasFocus) Color.parseColor("#3A6EA5")
-                    else Color.parseColor("#1A1A1A")
-                )
-            }
         }
 
         return VH(tv)
@@ -43,8 +45,33 @@ class ChannelAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val channel = items[position]
-        holder.textView.text = channel.name
-        holder.textView.setOnClickListener { onClick(channel) }
+        val tv = holder.textView
+
+        tv.text = channel.name
+        tv.setBackgroundColor(
+            if (position == selectedIndex) Color.parseColor("#2E5A88")
+            else Color.parseColor("#1A1A1A")
+        )
+
+        tv.setOnClickListener {
+            onClick(channel, position)
+        }
+
+        tv.setOnTouchListener { view, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    view.setBackgroundColor(Color.parseColor("#3A6EA5"))
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    view.setBackgroundColor(
+                        if (position == selectedIndex) Color.parseColor("#2E5A88")
+                        else Color.parseColor("#1A1A1A")
+                    )
+                }
+            }
+            false
+        }
     }
 
     override fun getItemCount(): Int = items.size
