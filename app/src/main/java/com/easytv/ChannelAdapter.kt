@@ -19,8 +19,10 @@ class ChannelAdapter(
 
     fun setSelectedIndex(index: Int) {
         if (selectedIndex == index) return
+        val old = selectedIndex
         selectedIndex = index
-        notifyDataSetChanged()
+        if (old in items.indices) notifyItemChanged(old)
+        if (index in items.indices) notifyItemChanged(index)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -35,6 +37,7 @@ class ChannelAdapter(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dp(20), 0, context.dp(20), 0)
             isFocusable = true
+            isClickable = true
             isSingleLine = true
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#1A1A1A"))
@@ -48,19 +51,34 @@ class ChannelAdapter(
         val tv = holder.textView
 
         tv.text = channel.name
-        tv.setBackgroundColor(
-            if (position == selectedIndex) Color.parseColor("#2E5A88")
-            else Color.parseColor("#1A1A1A")
-        )
+
+        val normalColor = if (position == selectedIndex) {
+            Color.parseColor("#2E5A88")
+        } else {
+            Color.parseColor("#1A1A1A")
+        }
+
+        tv.setBackgroundColor(normalColor)
 
         tv.setOnClickListener {
             onClick(channel, position)
         }
 
+        tv.setOnFocusChangeListener { view, hasFocus ->
+            if (hasFocus) {
+                view.setBackgroundColor(Color.parseColor("#3A6EA5"))
+            } else {
+                view.setBackgroundColor(
+                    if (position == selectedIndex) Color.parseColor("#2E5A88")
+                    else Color.parseColor("#1A1A1A")
+                )
+            }
+        }
+
         tv.setOnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
-                    view.setBackgroundColor(Color.parseColor("#3A6EA5"))
+                    view.setBackgroundColor(Color.parseColor("#4B83C3"))
                 }
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_CANCEL -> {
