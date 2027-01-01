@@ -18,16 +18,21 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +44,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var resizeBtn: TextView
     private lateinit var sourceBtn: TextView
     private lateinit var listBtn: TextView
+    private lateinit var topBar: LinearLayout
 
     private var adapter: ChannelAdapter? = null
     private var channels: List<Channel> = emptyList()
@@ -50,6 +56,9 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogRunnable: Runnable? = null
+    private var bufferingRunnable: Runnable? = null
+
+    private var sourceRefreshJob: Job? = null
 
     private val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "裁剪铺满",
@@ -70,13 +79,38 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        player = ExoPlayer.Builder(this).build()
+        // 音轨选择器：开启非无缝音频兼容，关闭隧道模式
+        val trackSelector = DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setAllowAudioNonSeamlessAdaptiveness(true)
+                .setTunnelingEnabled(false)
+                .build()
+        }
+
+        player = ExoPlayer.Builder(this)
+            .setTrackSelector(trackSelector)
+            .build()
+
+        // 明确音频属性，避免部分 ROM 拦截音频输出
+        player.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build(),
+            true
+        )
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     playbackReady = true
                     cancelWatchdog()
+                    cancelBufferingWatchdog()
+                }
+                if (playbackState == Player.STATE_BUFFERING) {
+                    startBufferingWatchdog()
+                } else {
+                    cancelBufferingWatchdog()
                 }
             }
 
@@ -84,16 +118,19 @@ class MainActivity : AppCompatActivity() {
                 if (isPlaying) {
                     playbackReady = true
                     cancelWatchdog()
+                    cancelBufferingWatchdog()
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 playbackReady = true
                 cancelWatchdog()
+                cancelBufferingWatchdog()
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelWatchdog()
+                cancelBufferingWatchdog()
                 switchToNextSource(auto = true)
             }
         })
@@ -115,7 +152,7 @@ class MainActivity : AppCompatActivity() {
             this,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    toggleChannelPanel()
+                    toggleTopBarAndList()
                     return true
                 }
 
@@ -140,6 +177,7 @@ class MainActivity : AppCompatActivity() {
             }
             layoutManager = LinearLayoutManager(this@MainActivity)
             setBackgroundColor(Color.parseColor("#CC000000"))
+            visibility = View.GONE  // 默认隐藏，点击画面呼出
         }
 
         resizeBtn = createOverlayButton("比例: 裁剪铺满") {
@@ -154,7 +192,7 @@ class MainActivity : AppCompatActivity() {
             toggleChannelPanel()
         }
 
-        val topBar = LinearLayout(this).apply {
+        topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = FrameLayout.LayoutParams(
@@ -180,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         applyResizeMode()
 
         loadChannels()
+        startSourceRefreshLoop()
     }
 
     private fun loadChannels() {
@@ -199,10 +238,36 @@ class MainActivity : AppCompatActivity() {
                 adapter = ChannelAdapter(channels) { channel, index ->
                     playChannel(channel, index)
                     hideChannelPanel()
+                    hideTopBar()
                 }
                 channelList.adapter = adapter
 
                 playChannel(channels.first(), 0)
+            }
+        }
+    }
+
+    // 每 6 小时自动刷新订阅源
+    private fun startSourceRefreshLoop() {
+        sourceRefreshJob?.cancel()
+        sourceRefreshJob = CoroutineScope(Dispatchers.IO).launch {
+            while (isActive) {
+                delay(6 * 60 * 60 * 1000L) // 6 小时
+                val list = M3uParser.loadAll()
+                if (list.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        channels = list
+                        adapter?.let { old ->
+                            // 重建 adapter 以刷新列表
+                        }
+                        adapter = ChannelAdapter(channels) { channel, index ->
+                            playChannel(channel, index)
+                            hideChannelPanel()
+                            hideTopBar()
+                        }
+                        channelList.adapter = adapter
+                    }
+                }
             }
         }
     }
@@ -217,6 +282,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun playUrl(url: String?) {
         cancelWatchdog()
+        cancelBufferingWatchdog()
         playbackReady = false
 
         if (url.isNullOrBlank()) {
@@ -230,18 +296,40 @@ class MainActivity : AppCompatActivity() {
         player.prepare()
         player.playWhenReady = true
 
+        // 3 秒看门狗：未进入可播放状态则换源
         val runnable = Runnable {
             if (!playbackReady) {
                 Toast.makeText(
                     this@MainActivity,
-                    "5秒未播放，自动换源",
+                    "3秒未播放，自动换源",
                     Toast.LENGTH_SHORT
                 ).show()
                 switchToNextSource(auto = true)
             }
         }
         watchdogRunnable = runnable
-        mainHandler.postDelayed(runnable, 5_000L)
+        mainHandler.postDelayed(runnable, 3_000L)
+    }
+
+    private fun startBufferingWatchdog() {
+        if (bufferingRunnable != null) return
+        val r = Runnable {
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "卡顿3秒，自动换源",
+                    Toast.LENGTH_SHORT
+                ).show()
+                switchToNextSource(auto = true)
+            }
+        }
+        bufferingRunnable = r
+        mainHandler.postDelayed(r, 3_000L)
+    }
+
+    private fun cancelBufferingWatchdog() {
+        bufferingRunnable?.let { mainHandler.removeCallbacks(it) }
+        bufferingRunnable = null
     }
 
     private fun cancelWatchdog() {
@@ -296,6 +384,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideChannelPanel() {
         channelList.visibility = View.GONE
+    }
+
+    private fun toggleTopBarAndList() {
+        if (topBar.visibility == View.VISIBLE) {
+            hideTopBar()
+            hideChannelPanel()
+        } else {
+            showTopBar()
+            showChannelPanel()
+            // 5 秒后自动隐藏右上角按钮
+            mainHandler.postDelayed({
+                if (!isFinishing) {
+                    hideTopBar()
+                }
+            }, 5_000L)
+        }
+    }
+
+    private fun showTopBar() {
+        topBar.visibility = View.VISIBLE
+    }
+
+    private fun hideTopBar() {
+        topBar.visibility = View.GONE
     }
 
     private fun applyResizeMode() {
@@ -378,7 +490,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        sourceRefreshJob?.cancel()
         cancelWatchdog()
+        cancelBufferingWatchdog()
         player.release()
         super.onDestroy()
     }
