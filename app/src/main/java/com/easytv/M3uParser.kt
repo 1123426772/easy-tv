@@ -50,7 +50,15 @@ object M3uParser {
 
         "https://gcore.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
         "https://fastly.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
-        "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8"
+        "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8",
+
+        // 潮汕地区专用源
+        "https://raw.githubusercontent.com/a1461750564/chaoshan-tv-sources/main/builtin_iptv.txt",
+        "https://cdn.jsdelivr.net/gh/a1461750564/chaoshan-tv-sources@main/builtin_iptv.txt",
+
+        // 广东 IPTV 补充源（含潮州公共等）
+        "https://cdn.jsdelivr.net/gh/SMXCXLM/Guangdong-IPTV@main/province/alive.m3u",
+        "https://raw.githubusercontent.com/SMXCXLM/Guangdong-IPTV/main/province/alive.m3u"
     )
 
     private val client = OkHttpClient.Builder()
@@ -60,44 +68,21 @@ object M3uParser {
         .retryOnConnectionFailure(true)
         .build()
 
+    // 卫视别名
     private val satelliteAliases = linkedMapOf(
-        "上海东方卫视" to "东方卫视",
-        "上海卫视" to "东方卫视",
-        "东方卫视" to "东方卫视",
-        "福建东南卫视" to "东南卫视",
-        "东南卫视" to "东南卫视",
-        "北京卫视" to "北京卫视",
-        "湖南卫视" to "湖南卫视",
-        "浙江卫视" to "浙江卫视",
-        "江苏卫视" to "江苏卫视",
-        "广东卫视" to "广东卫视",
-        "深圳卫视" to "深圳卫视",
-        "安徽卫视" to "安徽卫视",
-        "山东卫视" to "山东卫视",
-        "天津卫视" to "天津卫视",
-        "四川卫视" to "四川卫视",
-        "湖北卫视" to "湖北卫视",
-        "河南卫视" to "河南卫视",
-        "河北卫视" to "河北卫视",
-        "江西卫视" to "江西卫视",
-        "辽宁卫视" to "辽宁卫视",
-        "黑龙江卫视" to "黑龙江卫视",
-        "吉林卫视" to "吉林卫视",
-        "山西卫视" to "山西卫视",
-        "陕西卫视" to "陕西卫视",
-        "甘肃卫视" to "甘肃卫视",
-        "宁夏卫视" to "宁夏卫视",
-        "青海卫视" to "青海卫视",
-        "云南卫视" to "云南卫视",
-        "贵州卫视" to "贵州卫视",
-        "广西卫视" to "广西卫视",
-        "海南卫视" to "海南卫视",
-        "内蒙古卫视" to "内蒙古卫视",
-        "新疆卫视" to "新疆卫视",
-        "西藏卫视" to "西藏卫视",
-        "重庆卫视" to "重庆卫视",
-        "厦门卫视" to "厦门卫视",
-        "兵团卫视" to "兵团卫视"
+        "上海东方卫视" to "东方卫视", "上海卫视" to "东方卫视", "东方卫视" to "东方卫视",
+        "福建东南卫视" to "东南卫视", "东南卫视" to "东南卫视",
+        "北京卫视" to "北京卫视", "湖南卫视" to "湖南卫视", "浙江卫视" to "浙江卫视",
+        "江苏卫视" to "江苏卫视", "广东卫视" to "广东卫视", "深圳卫视" to "深圳卫视",
+        "安徽卫视" to "安徽卫视", "山东卫视" to "山东卫视", "天津卫视" to "天津卫视",
+        "四川卫视" to "四川卫视", "湖北卫视" to "湖北卫视", "河南卫视" to "河南卫视",
+        "河北卫视" to "河北卫视", "江西卫视" to "江西卫视", "辽宁卫视" to "辽宁卫视",
+        "黑龙江卫视" to "黑龙江卫视", "吉林卫视" to "吉林卫视", "山西卫视" to "山西卫视",
+        "陕西卫视" to "陕西卫视", "甘肃卫视" to "甘肃卫视", "宁夏卫视" to "宁夏卫视",
+        "青海卫视" to "青海卫视", "云南卫视" to "云南卫视", "贵州卫视" to "贵州卫视",
+        "广西卫视" to "广西卫视", "海南卫视" to "海南卫视", "内蒙古卫视" to "内蒙古卫视",
+        "新疆卫视" to "新疆卫视", "西藏卫视" to "西藏卫视", "重庆卫视" to "重庆卫视",
+        "厦门卫视" to "厦门卫视", "兵团卫视" to "兵团卫视"
     )
 
     private val satelliteOrder = listOf(
@@ -108,6 +93,22 @@ object M3uParser {
         "陕西卫视", "甘肃卫视", "宁夏卫视", "青海卫视", "云南卫视",
         "贵州卫视", "广西卫视", "海南卫视", "内蒙古卫视", "新疆卫视",
         "西藏卫视", "重庆卫视", "厦门卫视", "兵团卫视"
+    )
+
+    // 潮汕地方台标准名
+    private val chaoshanChannels = linkedMapOf(
+        "潮州综合" to "潮州综合",
+        "潮州公共" to "潮州公共",
+        "潮州民生" to "潮州民生",
+        "汕头综合" to "汕头综合",
+        "汕头生活" to "汕头生活",
+        "汕头经济生活" to "汕头生活",
+        "揭阳综合" to "揭阳综合",
+        "揭阳生活" to "揭阳生活",
+        "普宁台" to "普宁台",
+        "普宁综合" to "普宁台",
+        "揭西台" to "揭西台",
+        "揭西综合" to "揭西台"
     )
 
     private val lowQualityKeywords = listOf(
@@ -166,7 +167,11 @@ object M3uParser {
 
                     val isLow = lowQualityKeywords.any { line.contains(it, ignoreCase = true) }
                     pendingChannel = normalized
-                    pendingGroup = if (normalized.startsWith("CCTV") || normalized == "CGTN") "央视" else "卫视"
+                    pendingGroup = when {
+                        normalized.startsWith("CCTV") || normalized == "CGTN" -> "央视"
+                        normalized in chaoshanChannels.values -> "潮汕"
+                        else -> "卫视"
+                    }
                     pendingLowQuality = isLow
                     pendingExtinf = line
                 }
@@ -225,17 +230,25 @@ object M3uParser {
 
         val upper = name.uppercase()
 
+        // 排除非主频道
         if (name.contains("国际") || name.contains("海外") || name.contains("剧场")) {
             return null
         }
 
+        // 潮汕地方台优先匹配
+        for ((alias, standard) in chaoshanChannels) {
+            if (name.contains(alias)) {
+                return standard
+            }
+        }
+
+        // CCTV
         if (Regex("CCTV[\\s-]?4K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
             return "CCTV-4K"
         }
         if (Regex("CCTV[\\s-]?8K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
             return "CCTV-8K"
         }
-
         if (upper.contains("CGTN")) {
             return "CGTN"
         }
@@ -244,21 +257,15 @@ object M3uParser {
         if (cctvMatch != null) {
             val num = cctvMatch.groupValues[1].toIntOrNull() ?: return null
             val plus = if (cctvMatch.groupValues[2] == "+") "+" else ""
-            if (num in 1..17) {
-                return "CCTV-$num$plus"
-            }
-            return null
+            return if (num in 1..17) "CCTV-$num$plus" else null
         }
 
-        val cleanedForSatellite = name
-            .replace(" ", "")
-            .replace("-", "")
-            .replace("_", "")
-
-        if (!cleanedForSatellite.contains("卫视")) return null
+        // 卫视
+        val cleaned = name.replace(" ", "").replace("-", "").replace("_", "")
+        if (!cleaned.contains("卫视")) return null
 
         for ((alias, standard) in satelliteAliases) {
-            if (cleanedForSatellite.contains(alias)) {
+            if (cleaned.contains(alias)) {
                 return standard
             }
         }
@@ -282,6 +289,11 @@ object M3uParser {
     }
 
     private fun channelSortKey(name: String): Int {
+        // 潮汕地方台排在央视和卫视之后，这里给一个较大的区间
+        if (name in chaoshanChannels.values) {
+            return 500 + chaoshanChannels.values.indexOf(name)
+        }
+
         if (name == "CCTV-4K") return 90
         if (name == "CCTV-8K") return 91
         if (name == "CGTN") return 95
