@@ -17,22 +17,49 @@ data class Channel(
 
 object M3uParser {
 
+    private data class RawItem(
+        val channelName: String,
+        val group: String,
+        val url: String,
+        val score: Int
+    )
+
     private val sources = listOf(
-        "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/cctv.m3u",
-        "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/satellite.m3u",
-        "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/4k.m3u",
-        "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/1080p.m3u",
-        "https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_cctv.m3u8",
-        "https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8"
+        // 央视
+        "https://gcore.jsdelivr.net/gh/zxb7500644/tv-source@main/output/cctv.m3u",
+        "https://fastly.jsdelivr.net/gh/zxb7500644/tv-source@main/output/cctv.m3u",
+        "https://gh-proxy.org/https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/cctv.m3u",
+
+        // 卫视
+        "https://gcore.jsdelivr.net/gh/zxb7500644/tv-source@main/output/satellite.m3u",
+        "https://fastly.jsdelivr.net/gh/zxb7500644/tv-source@main/output/satellite.m3u",
+        "https://gh-proxy.org/https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/satellite.m3u",
+
+        // 4K
+        "https://gcore.jsdelivr.net/gh/zxb7500644/tv-source@main/output/4k.m3u",
+        "https://fastly.jsdelivr.net/gh/zxb7500644/tv-source@main/output/4k.m3u",
+
+        // 1080P
+        "https://gcore.jsdelivr.net/gh/zxb7500644/tv-source@main/output/1080p.m3u",
+        "https://fastly.jsdelivr.net/gh/zxb7500644/tv-source@main/output/1080p.m3u",
+
+        // best-fan 央视/卫视补充
+        "https://gcore.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_cctv.m3u8",
+        "https://fastly.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_cctv.m3u8",
+        "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_cctv.m3u8",
+
+        "https://gcore.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
+        "https://fastly.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
+        "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8"
     )
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
-    // 卫视别名 -> 标准名
     private val satelliteAliases = linkedMapOf(
         "上海东方卫视" to "东方卫视",
         "上海卫视" to "东方卫视",
@@ -91,19 +118,24 @@ object M3uParser {
     suspend fun loadAll(): List<Channel> = coroutineScope {
         val results = sources.map { url ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(12_000L) { loadAndParse(url) } ?: emptyList()
+                withTimeoutOrNull(18_000L) { loadAndParse(url) } ?: emptyList()
             }
         }.awaitAll()
 
         mergeAll(results)
     }
 
-    private fun loadAndParse(url: String): List<Pair<String, Pair<String, String>>> {
+    private fun loadAndParse(url: String): List<RawItem> {
         return try {
-            val request = Request.Builder().url(url).build()
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 EasyTV/1.0")
+                .build()
+
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
+                if (!body.contains("#EXTINF")) return emptyList()
                 parseRaw(body)
             }
         } catch (_: Exception) {
@@ -111,14 +143,12 @@ object M3uParser {
         }
     }
 
-    /**
-     * 返回 List< Pair<规范频道名, Pair<分组, 原始URL>> >
-     */
-    private fun parseRaw(content: String): List<Pair<String, Pair<String, String>>> {
-        val out = mutableListOf<Pair<String, Pair<String, String>>>()
+    private fun parseRaw(content: String): List<RawItem> {
+        val out = mutableListOf<RawItem>()
         var pendingChannel: String? = null
         var pendingGroup: String = "未分组"
         var pendingLowQuality: Boolean = false
+        var pendingExtinf: String = ""
 
         content.lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
@@ -138,15 +168,20 @@ object M3uParser {
                     pendingChannel = normalized
                     pendingGroup = if (normalized.startsWith("CCTV") || normalized == "CGTN") "央视" else "卫视"
                     pendingLowQuality = isLow
+                    pendingExtinf = line
                 }
 
                 line.isNotEmpty() && !line.startsWith("#") -> {
                     val ch = pendingChannel
                     if (ch != null && !pendingLowQuality && isHttpUrl(line)) {
-                        out.add(ch to (pendingGroup to line))
+                        val score = qualityScore(pendingExtinf, line)
+                        if (score > 0) {
+                            out.add(RawItem(ch, pendingGroup, line, score))
+                        }
                     }
                     pendingChannel = null
                     pendingLowQuality = false
+                    pendingExtinf = ""
                 }
             }
         }
@@ -154,55 +189,46 @@ object M3uParser {
         return out
     }
 
-    private fun mergeAll(
-        results: List<List<Pair<String, Pair<String, String>>>>
-    ): List<Channel> {
+    private fun mergeAll(results: List<List<RawItem>>): List<Channel> {
         val map = linkedMapOf<String, Channel>()
-        val urlScoreMap = mutableMapOf<String, MutableMap<String, Int>>()
+        val urlScores = mutableMapOf<String, MutableMap<String, Int>>()
 
         results.forEach { list ->
-            list.forEach { (channelName, groupAndUrl) ->
-                val (group, url) = groupAndUrl
-                val channel = map.getOrPut(channelName) {
-                    Channel(channelName, group)
+            list.forEach { item ->
+                val channel = map.getOrPut(item.channelName) {
+                    Channel(item.channelName, item.group)
                 }
 
-                val scores = urlScoreMap.getOrPut(channelName) { mutableMapOf() }
-                val score = qualityScore(url)
-
-                if (!channel.urls.contains(url) && channel.urls.size < 20) {
-                    channel.urls.add(url)
+                val scores = urlScores.getOrPut(item.channelName) { mutableMapOf() }
+                val old = scores[item.url]
+                if (old == null || item.score > old) {
+                    scores[item.url] = item.score
                 }
-                val old = scores[url]
-                if (old == null || score > old) {
-                    scores[url] = score
+
+                if (!channel.urls.contains(item.url) && channel.urls.size < 20) {
+                    channel.urls.add(item.url)
                 }
             }
         }
 
-        // 每个频道的 URL 按画质分从高到低排序
         map.values.forEach { channel ->
-            val scores = urlScoreMap[channel.name] ?: emptyMap()
+            val scores = urlScores[channel.name] ?: emptyMap()
             channel.urls.sortByDescending { scores[it] ?: 40 }
         }
 
-        // 按央视序号 + 卫视固定顺序排序
         return map.values.sortedWith(compareBy({ channelSortKey(it.name) }, { it.name }))
     }
 
     private fun normalizeChannelName(rawName: String): String? {
-        var name = rawName.trim()
+        val name = rawName.trim()
         if (name.isEmpty()) return null
 
-        // 先把常见后缀/括号去掉再做匹配
         val upper = name.uppercase()
 
-        // 排除非主频道（剧场/国际/海外等）
         if (name.contains("国际") || name.contains("海外") || name.contains("剧场")) {
             return null
         }
 
-        // CCTV 4K / 8K
         if (Regex("CCTV[\\s-]?4K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
             return "CCTV-4K"
         }
@@ -210,12 +236,10 @@ object M3uParser {
             return "CCTV-8K"
         }
 
-        // CGTN
         if (upper.contains("CGTN")) {
             return "CGTN"
         }
 
-        // CCTV 数字 + 可选 +
         val cctvMatch = Regex("CCTV[\\s-]?(\\d{1,2})(\\+)?", RegexOption.IGNORE_CASE).find(name)
         if (cctvMatch != null) {
             val num = cctvMatch.groupValues[1].toIntOrNull() ?: return null
@@ -226,13 +250,11 @@ object M3uParser {
             return null
         }
 
-        // 卫视匹配
         val cleanedForSatellite = name
             .replace(" ", "")
             .replace("-", "")
             .replace("_", "")
 
-        // 必须包含“卫视”才继续，避免误匹配其他频道
         if (!cleanedForSatellite.contains("卫视")) return null
 
         for ((alias, standard) in satelliteAliases) {
@@ -244,12 +266,17 @@ object M3uParser {
         return null
     }
 
-    private fun qualityScore(url: String): Int {
-        val u = url.lowercase()
+    private fun qualityScore(extinf: String, url: String): Int {
+        val text = "$extinf $url".lowercase()
+
+        if (lowQualityKeywords.any { text.contains(it.lowercase()) }) {
+            return 0
+        }
+
         return when {
-            u.contains("4k") || u.contains("2160") -> 100
-            u.contains("1080") || u.contains("fhd") -> 80
-            u.contains("hd") || u.contains("高清") || u.contains("超清") -> 60
+            text.contains("4k") || text.contains("2160") || text.contains("uhd") -> 100
+            text.contains("1080") || text.contains("fhd") || text.contains("全高清") -> 80
+            text.contains("hd") || text.contains("高清") || text.contains("超清") || text.contains("蓝光") -> 60
             else -> 40
         }
     }
