@@ -17,7 +17,6 @@ data class Channel(
 
 object M3uParser {
 
-    // 只加载央视/卫视 + 高清/4K 订阅源
     private val sources = listOf(
         "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/cctv.m3u",
         "https://raw.githubusercontent.com/zxb7500644/tv-source/main/output/satellite.m3u",
@@ -33,126 +32,247 @@ object M3uParser {
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    // 央视正则
-    private val cctvPatterns = listOf(
-        Regex("CCTV\\d+\\+?", RegexOption.IGNORE_CASE),
-        Regex("CCTV-?\\d+", RegexOption.IGNORE_CASE),
-        Regex("CGTN", RegexOption.IGNORE_CASE),
-        Regex("CCTV4K|CCTV8K", RegexOption.IGNORE_CASE)
+    // 卫视别名 -> 标准名
+    private val satelliteAliases = linkedMapOf(
+        "上海东方卫视" to "东方卫视",
+        "上海卫视" to "东方卫视",
+        "东方卫视" to "东方卫视",
+        "福建东南卫视" to "东南卫视",
+        "东南卫视" to "东南卫视",
+        "北京卫视" to "北京卫视",
+        "湖南卫视" to "湖南卫视",
+        "浙江卫视" to "浙江卫视",
+        "江苏卫视" to "江苏卫视",
+        "广东卫视" to "广东卫视",
+        "深圳卫视" to "深圳卫视",
+        "安徽卫视" to "安徽卫视",
+        "山东卫视" to "山东卫视",
+        "天津卫视" to "天津卫视",
+        "四川卫视" to "四川卫视",
+        "湖北卫视" to "湖北卫视",
+        "河南卫视" to "河南卫视",
+        "河北卫视" to "河北卫视",
+        "江西卫视" to "江西卫视",
+        "辽宁卫视" to "辽宁卫视",
+        "黑龙江卫视" to "黑龙江卫视",
+        "吉林卫视" to "吉林卫视",
+        "山西卫视" to "山西卫视",
+        "陕西卫视" to "陕西卫视",
+        "甘肃卫视" to "甘肃卫视",
+        "宁夏卫视" to "宁夏卫视",
+        "青海卫视" to "青海卫视",
+        "云南卫视" to "云南卫视",
+        "贵州卫视" to "贵州卫视",
+        "广西卫视" to "广西卫视",
+        "海南卫视" to "海南卫视",
+        "内蒙古卫视" to "内蒙古卫视",
+        "新疆卫视" to "新疆卫视",
+        "西藏卫视" to "西藏卫视",
+        "重庆卫视" to "重庆卫视",
+        "厦门卫视" to "厦门卫视",
+        "兵团卫视" to "兵团卫视"
     )
 
-    // 省级卫视白名单
-    private val satelliteNames = setOf(
-        "北京卫视", "上海东方卫视", "湖南卫视", "浙江卫视", "江苏卫视",
+    private val satelliteOrder = listOf(
+        "北京卫视", "东方卫视", "湖南卫视", "浙江卫视", "江苏卫视",
         "广东卫视", "深圳卫视", "安徽卫视", "山东卫视", "天津卫视",
-        "四川卫视", "湖北卫视", "河南卫视", "河北卫视", "福建东南卫视",
+        "四川卫视", "湖北卫视", "河南卫视", "河北卫视", "东南卫视",
         "江西卫视", "辽宁卫视", "黑龙江卫视", "吉林卫视", "山西卫视",
         "陕西卫视", "甘肃卫视", "宁夏卫视", "青海卫视", "云南卫视",
         "贵州卫视", "广西卫视", "海南卫视", "内蒙古卫视", "新疆卫视",
-        "西藏卫视", "重庆卫视", "东南卫视", "厦门卫视", "兵团卫视"
+        "西藏卫视", "重庆卫视", "厦门卫视", "兵团卫视"
+    )
+
+    private val lowQualityKeywords = listOf(
+        "标清", "低清", "流畅", "480P", "480p", "360P", "360p",
+        "SD", "sd", "测试", "test", "Test"
     )
 
     suspend fun loadAll(): List<Channel> = coroutineScope {
-        val lists = sources.map { url ->
+        val results = sources.map { url ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(12_000L) { load(url) } ?: emptyList()
+                withTimeoutOrNull(12_000L) { loadAndParse(url) } ?: emptyList()
             }
         }.awaitAll()
 
-        mergeChannels(lists)
+        mergeAll(results)
     }
 
-    private fun load(url: String): List<Channel> {
+    private fun loadAndParse(url: String): List<Pair<String, Pair<String, String>>> {
         return try {
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 val body = response.body?.string() ?: return emptyList()
-                parse(body)
+                parseRaw(body)
             }
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    private fun parse(content: String): List<Channel> {
-        val map = linkedMapOf<String, Channel>()
+    /**
+     * 返回 List< Pair<规范频道名, Pair<分组, 原始URL>> >
+     */
+    private fun parseRaw(content: String): List<Pair<String, Pair<String, String>>> {
+        val out = mutableListOf<Pair<String, Pair<String, String>>>()
+        var pendingChannel: String? = null
+        var pendingGroup: String = "未分组"
+        var pendingLowQuality: Boolean = false
 
         content.lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
 
             when {
                 line.startsWith("#EXTINF") -> {
-                    val name = line.substringAfter(",").trim()
-                    if (name.isEmpty()) return@forEach
-                    if (!isAllowedChannel(name)) return@forEach
-
+                    val rawName = line.substringAfter(",").trim()
                     val group = extractGroup(line)
-                    map.putIfAbsent(name, Channel(name, group))
+
+                    val normalized = normalizeChannelName(rawName)
+                    if (normalized == null) {
+                        pendingChannel = null
+                        return@forEach
+                    }
+
+                    val isLow = lowQualityKeywords.any { line.contains(it, ignoreCase = true) }
+                    pendingChannel = normalized
+                    pendingGroup = if (normalized.startsWith("CCTV") || normalized == "CGTN") "央视" else "卫视"
+                    pendingLowQuality = isLow
                 }
 
                 line.isNotEmpty() && !line.startsWith("#") -> {
-                    if (!line.startsWith("http://") && !line.startsWith("https://")) {
-                        return@forEach
+                    val ch = pendingChannel
+                    if (ch != null && !pendingLowQuality && isHttpUrl(line)) {
+                        out.add(ch to (pendingGroup to line))
                     }
-                    val lastChannel = map.values.lastOrNull() ?: return@forEach
-                    if (lastChannel.urls.size < 10 && !lastChannel.urls.contains(line)) {
-                        lastChannel.urls.add(line)
-                    }
+                    pendingChannel = null
+                    pendingLowQuality = false
                 }
             }
         }
 
-        return map.values.filter { it.urls.isNotEmpty() }.toList()
+        return out
     }
 
-    private fun isAllowedChannel(name: String): Boolean {
-        val n = name.trim()
-        if (satelliteNames.any { n.contains(it) }) return true
-        return cctvPatterns.any { it.containsMatchIn(n) }
-    }
+    private fun mergeAll(
+        results: List<List<Pair<String, Pair<String, String>>>>
+    ): List<Channel> {
+        val map = linkedMapOf<String, Channel>()
+        val urlScoreMap = mutableMapOf<String, MutableMap<String, Int>>()
 
-    private fun mergeChannels(lists: List<List<Channel>>): List<Channel> {
-        val merged = linkedMapOf<String, Channel>()
-
-        lists.forEach { list ->
-            list.forEach { channel ->
-                if (channel.name.isBlank() || channel.urls.isEmpty()) return@forEach
-
-                val key = normalizeKey(channel.name)
-                val target = merged.getOrPut(key) {
-                    Channel(channel.name, channel.group)
+        results.forEach { list ->
+            list.forEach { (channelName, groupAndUrl) ->
+                val (group, url) = groupAndUrl
+                val channel = map.getOrPut(channelName) {
+                    Channel(channelName, group)
                 }
 
-                channel.urls.forEach { url ->
-                    if (target.urls.size < 10 && !target.urls.contains(url)) {
-                        target.urls.add(url)
-                    }
+                val scores = urlScoreMap.getOrPut(channelName) { mutableMapOf() }
+                val score = qualityScore(url)
+
+                if (!channel.urls.contains(url) && channel.urls.size < 20) {
+                    channel.urls.add(url)
+                }
+                val old = scores[url]
+                if (old == null || score > old) {
+                    scores[url] = score
                 }
             }
         }
 
-        return merged.values.filter { it.urls.isNotEmpty() }.toList()
-    }
-
-    private fun normalizeKey(name: String): String {
-        var s = name.trim().uppercase()
-        s = s.replace(" ", "").replace("-", "").replace("_", "")
-
-        val cctv = Regex("CCTV(\\d+\\+?)").find(s)
-        if (cctv != null) return "CCTV${cctv.groupValues[1]}"
-
-        val qualityTags = listOf(
-            "4K", "8K", "FHD", "HD", "SD",
-            "超清", "高清", "标清", "蓝光",
-            "IPV6", "[IPV6]", "(IPV6)", "备用", "测试"
-        )
-        for (tag in qualityTags) {
-            s = s.replace(tag, "")
+        // 每个频道的 URL 按画质分从高到低排序
+        map.values.forEach { channel ->
+            val scores = urlScoreMap[channel.name] ?: emptyMap()
+            channel.urls.sortByDescending { scores[it] ?: 40 }
         }
 
-        s = s.replace(Regex("[\\[\\]()（）【】]"), "")
-        return s.ifBlank { name.trim() }
+        // 按央视序号 + 卫视固定顺序排序
+        return map.values.sortedWith(compareBy({ channelSortKey(it.name) }, { it.name }))
+    }
+
+    private fun normalizeChannelName(rawName: String): String? {
+        var name = rawName.trim()
+        if (name.isEmpty()) return null
+
+        // 先把常见后缀/括号去掉再做匹配
+        val upper = name.uppercase()
+
+        // 排除非主频道（剧场/国际/海外等）
+        if (name.contains("国际") || name.contains("海外") || name.contains("剧场")) {
+            return null
+        }
+
+        // CCTV 4K / 8K
+        if (Regex("CCTV[\\s-]?4K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+            return "CCTV-4K"
+        }
+        if (Regex("CCTV[\\s-]?8K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+            return "CCTV-8K"
+        }
+
+        // CGTN
+        if (upper.contains("CGTN")) {
+            return "CGTN"
+        }
+
+        // CCTV 数字 + 可选 +
+        val cctvMatch = Regex("CCTV[\\s-]?(\\d{1,2})(\\+)?", RegexOption.IGNORE_CASE).find(name)
+        if (cctvMatch != null) {
+            val num = cctvMatch.groupValues[1].toIntOrNull() ?: return null
+            val plus = if (cctvMatch.groupValues[2] == "+") "+" else ""
+            if (num in 1..17) {
+                return "CCTV-$num$plus"
+            }
+            return null
+        }
+
+        // 卫视匹配
+        val cleanedForSatellite = name
+            .replace(" ", "")
+            .replace("-", "")
+            .replace("_", "")
+
+        // 必须包含“卫视”才继续，避免误匹配其他频道
+        if (!cleanedForSatellite.contains("卫视")) return null
+
+        for ((alias, standard) in satelliteAliases) {
+            if (cleanedForSatellite.contains(alias)) {
+                return standard
+            }
+        }
+
+        return null
+    }
+
+    private fun qualityScore(url: String): Int {
+        val u = url.lowercase()
+        return when {
+            u.contains("4k") || u.contains("2160") -> 100
+            u.contains("1080") || u.contains("fhd") -> 80
+            u.contains("hd") || u.contains("高清") || u.contains("超清") -> 60
+            else -> 40
+        }
+    }
+
+    private fun channelSortKey(name: String): Int {
+        if (name == "CCTV-4K") return 90
+        if (name == "CCTV-8K") return 91
+        if (name == "CGTN") return 95
+
+        val cctv = Regex("CCTV-(\\d+)(\\+)?").matchEntire(name)
+        if (cctv != null) {
+            val n = cctv.groupValues[1].toIntOrNull() ?: 99
+            val plus = if (cctv.groupValues[2] == "+") 1 else 0
+            return n * 2 + plus
+        }
+
+        val idx = satelliteOrder.indexOf(name)
+        if (idx >= 0) return 100 + idx
+        return 999
+    }
+
+    private fun isHttpUrl(line: String): Boolean {
+        return line.startsWith("http://") || line.startsWith("https://")
     }
 
     private fun extractGroup(extinf: String): String {
