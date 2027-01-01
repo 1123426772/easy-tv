@@ -1,14 +1,28 @@
 package com.easytv
 
+import android.annotation.SuppressLint
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.GestureDetector
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -22,15 +36,66 @@ class MainActivity : AppCompatActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
     private lateinit var channelList: RecyclerView
+    private lateinit var resizeBtn: TextView
+    private lateinit var sourceBtn: TextView
+    private lateinit var listBtn: TextView
 
+    private var adapter: ChannelAdapter? = null
     private var channels: List<Channel> = emptyList()
+
     private var currentChannel: Channel? = null
-    private var currentUrlIndex = 0
+    private var currentChannelIndex: Int = -1
+    private var currentUrlIndex: Int = 0
+    private var playbackReady: Boolean = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var watchdogRunnable: Runnable? = null
+
+    private val resizeModes = listOf(
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "裁剪铺满",
+        AspectRatioFrameLayout.RESIZE_MODE_FILL to "拉伸铺满",
+        AspectRatioFrameLayout.RESIZE_MODE_FIT to "完整比例"
+    )
+    private var resizeModeIndex = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
         player = ExoPlayer.Builder(this).build()
+
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    playbackReady = true
+                    cancelWatchdog()
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    playbackReady = true
+                    cancelWatchdog()
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                playbackReady = true
+                cancelWatchdog()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                cancelWatchdog()
+                switchToNextSource(auto = true)
+            }
+        })
 
         playerView = PlayerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -39,103 +104,237 @@ class MainActivity : AppCompatActivity() {
             )
             player = this@MainActivity.player
             useController = false
+            setShutterBackgroundColor(Color.BLACK)
+            setBackgroundColor(Color.BLACK)
+            setPadding(0, 0, 0, 0)
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        }
+
+        val gestureDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    toggleChannelPanel()
+                    return true
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    cycleResizeMode()
+                    return true
+                }
+            }
+        )
+
+        @SuppressLint("ClickableViewAccessibility")
+        playerView.setOnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            true
         }
 
         channelList = RecyclerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
-                dp(280),
+                dp(230),
                 ViewGroup.LayoutParams.MATCH_PARENT
-            )
+            ).apply {
+                gravity = Gravity.START
+            }
             layoutManager = LinearLayoutManager(this@MainActivity)
             setBackgroundColor(Color.parseColor("#CC000000"))
-            isFocusable = true
-            requestFocus()
+        }
+
+        resizeBtn = createOverlayButton("比例: 裁剪铺满") {
+            cycleResizeMode()
+        }
+
+        sourceBtn = createOverlayButton("换源") {
+            switchToNextSource(auto = false)
+        }
+
+        listBtn = createOverlayButton("列表") {
+            toggleChannelPanel()
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(12)
+                marginEnd = dp(12)
+            }
+            addView(resizeBtn)
+            addView(sourceBtn)
+            addView(listBtn)
         }
 
         val root = FrameLayout(this).apply {
             addView(playerView)
             addView(channelList)
+            addView(topBar)
         }
+
         setContentView(root)
+        applyResizeMode()
 
         loadChannels()
     }
 
     private fun loadChannels() {
         CoroutineScope(Dispatchers.IO).launch {
-            val list = M3uParser.loadWithFallback()
+            val list = M3uParser.loadAll()
             withContext(Dispatchers.Main) {
                 channels = list
-                channelList.adapter = ChannelAdapter(channels) { channel ->
-                    playChannel(channel)
-                    hideChannelList()
+                if (channels.isEmpty()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "直播源加载失败，请检查网络",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@withContext
                 }
-                channels.firstOrNull()?.let { playChannel(it) }
+
+                adapter = ChannelAdapter(channels) { channel, index ->
+                    playChannel(channel, index)
+                    hideChannelPanel()
+                }
+                channelList.adapter = adapter
+
+                playChannel(channels.first(), 0)
             }
         }
     }
 
-    private fun playChannel(channel: Channel) {
+    private fun playChannel(channel: Channel, index: Int) {
         currentChannel = channel
+        currentChannelIndex = index
         currentUrlIndex = 0
+        adapter?.setSelectedIndex(index)
         playUrl(channel.urls.firstOrNull())
     }
 
     private fun playUrl(url: String?) {
-        if (url.isNullOrBlank()) return
+        cancelWatchdog()
+        playbackReady = false
+
+        if (url.isNullOrBlank()) {
+            switchToNextSource(auto = true)
+            return
+        }
+
+        player.stop()
+        player.clearMediaItems()
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
         player.playWhenReady = true
+
+        val runnable = Runnable {
+            if (!playbackReady) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "5秒未播放，自动换源",
+                    Toast.LENGTH_SHORT
+                ).show()
+                switchToNextSource(auto = true)
+            }
+        }
+        watchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, 5_000L)
     }
 
-    private fun switchToNextSource() {
-        val channel = currentChannel ?: return
-        if (channel.urls.size <= 1) return
+    private fun cancelWatchdog() {
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
 
-        currentUrlIndex = (currentUrlIndex + 1) % channel.urls.size
-        playUrl(channel.urls[currentUrlIndex])
+    private fun switchToNextSource(auto: Boolean) {
+        val channel = currentChannel ?: return
+
+        if (channel.urls.isEmpty()) {
+            switchChannel(1)
+            return
+        }
+
+        if (currentUrlIndex + 1 < channel.urls.size) {
+            currentUrlIndex++
+            playUrl(channel.urls[currentUrlIndex])
+        } else {
+            if (auto) {
+                switchChannel(1)
+            } else {
+                currentUrlIndex = 0
+                playUrl(channel.urls[currentUrlIndex])
+            }
+        }
     }
 
     private fun switchChannel(offset: Int) {
         if (channels.isEmpty()) return
 
-        val currentIndex = channels.indexOfFirst { it.name == currentChannel?.name }
-        val nextIndex = if (currentIndex < 0) {
+        val nextIndex = if (currentChannelIndex < 0) {
             if (offset >= 0) 0 else channels.lastIndex
         } else {
-            (currentIndex + offset + channels.size) % channels.size
+            (currentChannelIndex + offset + channels.size) % channels.size
         }
 
-        playChannel(channels[nextIndex])
+        playChannel(channels[nextIndex], nextIndex)
     }
 
-    private fun showChannelList() {
-        channelList.visibility = View.VISIBLE
-        channelList.requestFocus()
-    }
-
-    private fun hideChannelList() {
-        channelList.visibility = View.GONE
-        playerView.requestFocus()
-    }
-
-    private fun toggleChannelList() {
+    private fun toggleChannelPanel() {
         if (channelList.visibility == View.VISIBLE) {
-            hideChannelList()
+            hideChannelPanel()
         } else {
-            showChannelList()
+            showChannelPanel()
+        }
+    }
+
+    private fun showChannelPanel() {
+        channelList.visibility = View.VISIBLE
+    }
+
+    private fun hideChannelPanel() {
+        channelList.visibility = View.GONE
+    }
+
+    private fun applyResizeMode() {
+        val (mode, label) = resizeModes[resizeModeIndex]
+        playerView.resizeMode = mode
+        resizeBtn.text = "比例: $label"
+    }
+
+    private fun cycleResizeMode() {
+        resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size
+        applyResizeMode()
+        Toast.makeText(
+            this,
+            "播放比例: ${resizeModes[resizeModeIndex].second}",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun createOverlayButton(text: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#AA000000"))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+            }
+            setOnClickListener { onClick() }
         }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT,
-            KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_MENU -> {
-                toggleChannelList()
-                return true
-            }
-
             KeyEvent.KEYCODE_CHANNEL_UP -> {
                 switchChannel(1)
                 return true
@@ -146,23 +345,40 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_INFO -> {
-                switchToNextSource()
+                switchToNextSource(auto = false)
                 return true
-            }
-
-            KeyEvent.KEYCODE_BACK -> {
-                if (channelList.visibility == View.VISIBLE) {
-                    hideChannelList()
-                    return true
-                }
             }
         }
 
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideSystemBars() {
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+    }
+
     override fun onDestroy() {
+        cancelWatchdog()
         player.release()
         super.onDestroy()
     }
