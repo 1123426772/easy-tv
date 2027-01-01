@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     )
     private var resizeModeIndex = 0
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -125,7 +126,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        @SuppressLint("ClickableViewAccessibility")
         playerView.setOnTouchListener { _, event ->
             gestureDetector.onTouchEvent(event)
             true
