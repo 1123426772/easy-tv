@@ -1,6 +1,7 @@
 package com.easytv
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +24,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -53,12 +55,21 @@ class MainActivity : AppCompatActivity() {
     private var currentChannel: Channel? = null
     private var currentChannelIndex: Int = -1
     private var currentUrlIndex: Int = 0
+    private var currentAttemptUrl: String? = null
     private var playbackReady: Boolean = false
+
+    // 记录本轮自动换源已尝试失败的 URL，全部失败后才切下一个频道
+    private val failedUrlsInCycle = mutableSetOf<String>()
+
+    // 记住每个频道上次能正常播放的源
+    private val prefs by lazy {
+        getSharedPreferences("easy_tv_last_source", Context.MODE_PRIVATE)
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogRunnable: Runnable? = null
     private var bufferingRunnable: Runnable? = null
-    private var autoHideTopBarRunnable: Runnable? = null
+    private var autoHideUiRunnable: Runnable? = null
 
     private var sourceRefreshJob: Job? = null
 
@@ -92,7 +103,6 @@ class MainActivity : AppCompatActivity() {
             .setTrackSelector(trackSelector)
             .build()
 
-        // 修复：Media3 的常量位于 C 类中，而不是 AudioAttributes
         player.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -102,37 +112,48 @@ class MainActivity : AppCompatActivity() {
         )
 
         player.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    playbackReady = true
-                    cancelWatchdog()
-                    cancelBufferingWatchdog()
+            override fun onTracksChanged(tracks: Tracks) {
+                if (playbackReady && hasSupportedAudio()) {
+                    confirmPlaybackSuccess()
                 }
-                if (playbackState == Player.STATE_BUFFERING) {
-                    startBufferingWatchdog()
-                } else {
-                    cancelBufferingWatchdog()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        playbackReady = true
+                        cancelBufferingWatchdog()
+                        if (hasSupportedAudio()) {
+                            confirmPlaybackSuccess()
+                        }
+                    }
+                    Player.STATE_BUFFERING -> {
+                        if (playbackReady) {
+                            startBufferingWatchdog()
+                        }
+                    }
+                    Player.STATE_ENDED, Player.STATE_IDLE -> {
+                        cancelBufferingWatchdog()
+                    }
                 }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    playbackReady = true
-                    cancelWatchdog()
-                    cancelBufferingWatchdog()
+                if (isPlaying && hasSupportedAudio()) {
+                    confirmPlaybackSuccess()
                 }
             }
 
             override fun onRenderedFirstFrame() {
-                playbackReady = true
-                cancelWatchdog()
-                cancelBufferingWatchdog()
+                if (hasSupportedAudio()) {
+                    confirmPlaybackSuccess()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelWatchdog()
                 cancelBufferingWatchdog()
-                switchToNextSource(auto = true)
+                handleAutoSourceFailure()
             }
         })
 
@@ -223,6 +244,28 @@ class MainActivity : AppCompatActivity() {
         startSourceRefreshLoop()
     }
 
+    private fun hasSupportedAudio(): Boolean {
+        val groups = player.currentTracks.groups
+        return groups.any { group ->
+            group.type == C.TRACK_TYPE_AUDIO && group.isSupported
+        }
+    }
+
+    private fun confirmPlaybackSuccess() {
+        val channel = currentChannel ?: return
+        val url = currentAttemptUrl ?: return
+
+        playbackReady = true
+        cancelWatchdog()
+        cancelBufferingWatchdog()
+
+        // 记住该频道当前可用的源
+        prefs.edit().putString(channel.name, url).apply()
+
+        // 本轮已经成功，清空失败记录
+        failedUrlsInCycle.clear()
+    }
+
     private fun loadChannels() {
         CoroutineScope(Dispatchers.IO).launch {
             val list = M3uParser.loadAll()
@@ -264,6 +307,7 @@ class MainActivity : AppCompatActivity() {
                             hideTopBar()
                         }
                         channelList.adapter = adapter
+                        adapter?.setSelectedIndex(currentChannelIndex)
                     }
                 }
             }
@@ -273,18 +317,28 @@ class MainActivity : AppCompatActivity() {
     private fun playChannel(channel: Channel, index: Int) {
         currentChannel = channel
         currentChannelIndex = index
-        currentUrlIndex = 0
+        failedUrlsInCycle.clear()
         adapter?.setSelectedIndex(index)
-        playUrl(channel.urls.firstOrNull())
+
+        val savedUrl = prefs.getString(channel.name, null)
+        val savedIndex = if (!savedUrl.isNullOrBlank()) {
+            channel.urls.indexOf(savedUrl)
+        } else {
+            -1
+        }
+
+        currentUrlIndex = if (savedIndex >= 0) savedIndex else 0
+        playUrl(channel.urls.getOrNull(currentUrlIndex))
     }
 
     private fun playUrl(url: String?) {
         cancelWatchdog()
         cancelBufferingWatchdog()
         playbackReady = false
+        currentAttemptUrl = url
 
         if (url.isNullOrBlank()) {
-            switchToNextSource(auto = true)
+            handleAutoSourceFailure()
             return
         }
 
@@ -295,13 +349,13 @@ class MainActivity : AppCompatActivity() {
         player.playWhenReady = true
 
         val runnable = Runnable {
-            if (!playbackReady) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "3秒未播放，自动换源",
-                    Toast.LENGTH_SHORT
-                ).show()
-                switchToNextSource(auto = true)
+            if (isFinishing) return@Runnable
+
+            val noAudio = !hasSupportedAudio()
+            if (!playbackReady || noAudio) {
+                val msg = if (!playbackReady) "3秒未播放，自动换源" else "无声音，自动换源"
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                handleAutoSourceFailure()
             }
         }
         watchdogRunnable = runnable
@@ -310,14 +364,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun startBufferingWatchdog() {
         if (bufferingRunnable != null) return
+
         val r = Runnable {
+            if (isFinishing) return@Runnable
+
             if (player.playbackState == Player.STATE_BUFFERING) {
                 Toast.makeText(
                     this@MainActivity,
                     "卡顿3秒，自动换源",
                     Toast.LENGTH_SHORT
                 ).show()
-                switchToNextSource(auto = true)
+                handleAutoSourceFailure()
             }
         }
         bufferingRunnable = r
@@ -334,25 +391,60 @@ class MainActivity : AppCompatActivity() {
         watchdogRunnable = null
     }
 
-    private fun switchToNextSource(auto: Boolean) {
+    /**
+     * 自动失败处理：
+     * 1. 标记当前源失败；
+     * 2. 循环查找当前频道下一个未尝试的源；
+     * 3. 所有源都失败后才切换到下一个频道。
+     */
+    private fun handleAutoSourceFailure() {
         val channel = currentChannel ?: return
 
-        if (channel.urls.isEmpty()) {
+        currentAttemptUrl?.takeIf { it.isNotBlank() }?.let {
+            failedUrlsInCycle.add(it)
+        }
+        channel.urls.getOrNull(currentUrlIndex)?.let {
+            failedUrlsInCycle.add(it)
+        }
+
+        val urls = channel.urls
+        if (urls.isEmpty()) {
+            failedUrlsInCycle.clear()
             switchChannel(1)
             return
         }
 
-        if (currentUrlIndex + 1 < channel.urls.size) {
-            currentUrlIndex++
-            playUrl(channel.urls[currentUrlIndex])
-        } else {
-            if (auto) {
-                switchChannel(1)
-            } else {
-                currentUrlIndex = 0
-                playUrl(channel.urls[currentUrlIndex])
+        var nextIndex = -1
+        for (step in 1..urls.size) {
+            val candidateIndex = (currentUrlIndex + step) % urls.size
+            if (!failedUrlsInCycle.contains(urls[candidateIndex])) {
+                nextIndex = candidateIndex
+                break
             }
         }
+
+        if (nextIndex != -1) {
+            currentUrlIndex = nextIndex
+            playUrl(urls[currentUrlIndex])
+        } else {
+            // 当前频道所有直播源都已尝试且无法播放，切换到下一个频道
+            failedUrlsInCycle.clear()
+            switchChannel(1)
+        }
+    }
+
+    private fun switchToNextSource(auto: Boolean) {
+        if (auto) {
+            handleAutoSourceFailure()
+            return
+        }
+
+        val channel = currentChannel ?: return
+        if (channel.urls.isEmpty()) return
+
+        currentUrlIndex = (currentUrlIndex + 1) % channel.urls.size
+        failedUrlsInCycle.remove(channel.urls[currentUrlIndex])
+        playUrl(channel.urls[currentUrlIndex])
     }
 
     private fun switchChannel(offset: Int) {
@@ -384,25 +476,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleTopBarAndList() {
-        if (topBar.visibility == View.VISIBLE) {
+        if (topBar.visibility == View.VISIBLE || channelList.visibility == View.VISIBLE) {
             hideTopBar()
             hideChannelPanel()
         } else {
             showTopBar()
             showChannelPanel()
-            scheduleAutoHideTopBar()
+            scheduleAutoHideUi()
         }
     }
 
-    private fun scheduleAutoHideTopBar() {
-        autoHideTopBarRunnable?.let { mainHandler.removeCallbacks(it) }
-        autoHideTopBarRunnable = Runnable {
+    private fun scheduleAutoHideUi() {
+        autoHideUiRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideUiRunnable = Runnable {
             if (!isFinishing) {
                 hideTopBar()
                 hideChannelPanel()
             }
         }
-        mainHandler.postDelayed(autoHideTopBarRunnable!!, 5_000L)
+        mainHandler.postDelayed(autoHideUiRunnable!!, 5_000L)
     }
 
     private fun showTopBar() {
@@ -411,8 +503,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideTopBar() {
         topBar.visibility = View.GONE
-        autoHideTopBarRunnable?.let { mainHandler.removeCallbacks(it) }
-        autoHideTopBarRunnable = null
+        autoHideUiRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideUiRunnable = null
     }
 
     private fun applyResizeMode() {
@@ -429,6 +521,7 @@ class MainActivity : AppCompatActivity() {
             "播放比例: ${resizeModes[resizeModeIndex].second}",
             Toast.LENGTH_SHORT
         ).show()
+        scheduleAutoHideUi()
     }
 
     private fun createOverlayButton(text: String, onClick: () -> Unit): TextView {
