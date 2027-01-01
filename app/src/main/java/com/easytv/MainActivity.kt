@@ -19,6 +19,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -57,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var watchdogRunnable: Runnable? = null
     private var bufferingRunnable: Runnable? = null
+    private var autoHideTopBarRunnable: Runnable? = null
 
     private var sourceRefreshJob: Job? = null
 
@@ -79,7 +81,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 音轨选择器：开启非无缝音频兼容，关闭隧道模式
         val trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setAllowAudioNonSeamlessAdaptiveness(true)
@@ -91,11 +92,11 @@ class MainActivity : AppCompatActivity() {
             .setTrackSelector(trackSelector)
             .build()
 
-        // 明确音频属性，避免部分 ROM 拦截音频输出
+        // 修复：Media3 的常量位于 C 类中，而不是 AudioAttributes
         player.setAudioAttributes(
             AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(),
             true
         )
@@ -177,7 +178,7 @@ class MainActivity : AppCompatActivity() {
             }
             layoutManager = LinearLayoutManager(this@MainActivity)
             setBackgroundColor(Color.parseColor("#CC000000"))
-            visibility = View.GONE  // 默认隐藏，点击画面呼出
+            visibility = View.GONE
         }
 
         resizeBtn = createOverlayButton("比例: 裁剪铺满") {
@@ -206,6 +207,7 @@ class MainActivity : AppCompatActivity() {
             addView(resizeBtn)
             addView(sourceBtn)
             addView(listBtn)
+            visibility = View.GONE
         }
 
         val root = FrameLayout(this).apply {
@@ -247,19 +249,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // 每 6 小时自动刷新订阅源
     private fun startSourceRefreshLoop() {
         sourceRefreshJob?.cancel()
         sourceRefreshJob = CoroutineScope(Dispatchers.IO).launch {
             while (isActive) {
-                delay(6 * 60 * 60 * 1000L) // 6 小时
+                delay(6 * 60 * 60 * 1000L)
                 val list = M3uParser.loadAll()
                 if (list.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
                         channels = list
-                        adapter?.let { old ->
-                            // 重建 adapter 以刷新列表
-                        }
                         adapter = ChannelAdapter(channels) { channel, index ->
                             playChannel(channel, index)
                             hideChannelPanel()
@@ -296,7 +294,6 @@ class MainActivity : AppCompatActivity() {
         player.prepare()
         player.playWhenReady = true
 
-        // 3 秒看门狗：未进入可播放状态则换源
         val runnable = Runnable {
             if (!playbackReady) {
                 Toast.makeText(
@@ -393,13 +390,19 @@ class MainActivity : AppCompatActivity() {
         } else {
             showTopBar()
             showChannelPanel()
-            // 5 秒后自动隐藏右上角按钮
-            mainHandler.postDelayed({
-                if (!isFinishing) {
-                    hideTopBar()
-                }
-            }, 5_000L)
+            scheduleAutoHideTopBar()
         }
+    }
+
+    private fun scheduleAutoHideTopBar() {
+        autoHideTopBarRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideTopBarRunnable = Runnable {
+            if (!isFinishing) {
+                hideTopBar()
+                hideChannelPanel()
+            }
+        }
+        mainHandler.postDelayed(autoHideTopBarRunnable!!, 5_000L)
     }
 
     private fun showTopBar() {
@@ -408,6 +411,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun hideTopBar() {
         topBar.visibility = View.GONE
+        autoHideTopBarRunnable?.let { mainHandler.removeCallbacks(it) }
+        autoHideTopBarRunnable = null
     }
 
     private fun applyResizeMode() {
@@ -493,6 +498,7 @@ class MainActivity : AppCompatActivity() {
         sourceRefreshJob?.cancel()
         cancelWatchdog()
         cancelBufferingWatchdog()
+        hideTopBar()
         player.release()
         super.onDestroy()
     }
