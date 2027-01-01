@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var currentUrlIndex: Int = 0
     private var currentAttemptUrl: String? = null
     private var playbackReady: Boolean = false
+    private var firstFrameRendered: Boolean = false
 
     private val failedUrlsInCycle = mutableSetOf<String>()
 
@@ -111,9 +112,7 @@ class MainActivity : AppCompatActivity() {
 
         player.addListener(object : Player.Listener {
             override fun onTracksChanged(tracks: Tracks) {
-                if (playbackReady && hasSupportedAudio()) {
-                    confirmPlaybackSuccess()
-                }
+                tryConfirmPlaybackSuccess()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -121,9 +120,7 @@ class MainActivity : AppCompatActivity() {
                     Player.STATE_READY -> {
                         playbackReady = true
                         cancelBufferingWatchdog()
-                        if (hasSupportedAudio()) {
-                            confirmPlaybackSuccess()
-                        }
+                        tryConfirmPlaybackSuccess()
                     }
                     Player.STATE_BUFFERING -> {
                         if (playbackReady) {
@@ -137,15 +134,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying && hasSupportedAudio()) {
-                    confirmPlaybackSuccess()
+                if (isPlaying) {
+                    tryConfirmPlaybackSuccess()
                 }
             }
 
             override fun onRenderedFirstFrame() {
-                if (hasSupportedAudio()) {
-                    confirmPlaybackSuccess()
-                }
+                firstFrameRendered = true
+                tryConfirmPlaybackSuccess()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -286,7 +282,9 @@ class MainActivity : AppCompatActivity() {
                         scheduleAutoHideUi()
                         return super.dispatchKeyEvent(event)
                     }
-                    switchChannel(-1)
+                    if (event.repeatCount == 0) {
+                        switchChannel(-1)
+                    }
                     return true
                 }
 
@@ -296,7 +294,9 @@ class MainActivity : AppCompatActivity() {
                         scheduleAutoHideUi()
                         return super.dispatchKeyEvent(event)
                     }
-                    switchChannel(1)
+                    if (event.repeatCount == 0) {
+                        switchChannel(1)
+                    }
                     return true
                 }
 
@@ -306,7 +306,9 @@ class MainActivity : AppCompatActivity() {
                         hideAllUi()
                         return true
                     }
-                    switchToNextSource(auto = false)
+                    if (event.repeatCount == 0) {
+                        switchToNextSource(auto = false)
+                    }
                     return true
                 }
 
@@ -338,17 +340,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hasSupportedAudio(): Boolean {
-        val groups = player.currentTracks.groups
-        return groups.any { group ->
+        return player.currentTracks.groups.any { group ->
             group.type == C.TRACK_TYPE_AUDIO && group.isSupported
         }
+    }
+
+    private fun hasSupportedVideo(): Boolean {
+        return player.currentTracks.groups.any { group ->
+            group.type == C.TRACK_TYPE_VIDEO && group.isSupported
+        }
+    }
+
+    private fun tryConfirmPlaybackSuccess() {
+        if (!playbackReady) return
+        if (!firstFrameRendered) return
+        if (!hasSupportedVideo()) return
+        if (!hasSupportedAudio()) return
+
+        confirmPlaybackSuccess()
     }
 
     private fun confirmPlaybackSuccess() {
         val channel = currentChannel ?: return
         val url = currentAttemptUrl ?: return
 
-        playbackReady = true
         cancelWatchdog()
         cancelBufferingWatchdog()
 
@@ -422,7 +437,9 @@ class MainActivity : AppCompatActivity() {
     private fun playUrl(url: String?) {
         cancelWatchdog()
         cancelBufferingWatchdog()
+
         playbackReady = false
+        firstFrameRendered = false
         currentAttemptUrl = url
 
         if (url.isNullOrBlank()) {
@@ -439,9 +456,15 @@ class MainActivity : AppCompatActivity() {
         val runnable = Runnable {
             if (isFinishing) return@Runnable
 
-            val noAudio = !hasSupportedAudio()
-            if (!playbackReady || noAudio) {
-                val msg = if (!playbackReady) "3秒未播放，自动换源" else "无声音，自动换源"
+            val videoOk = firstFrameRendered && hasSupportedVideo()
+            val audioOk = hasSupportedAudio()
+
+            if (!playbackReady || !videoOk || !audioOk) {
+                val msg = when {
+                    !videoOk -> "3秒无画面，自动换源"
+                    !audioOk -> "无声音，自动换源"
+                    else -> "无法播放，自动换源"
+                }
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
                 handleAutoSourceFailure()
             }
