@@ -58,10 +58,8 @@ class MainActivity : AppCompatActivity() {
     private var currentAttemptUrl: String? = null
     private var playbackReady: Boolean = false
 
-    // 记录本轮自动换源已尝试失败的 URL，全部失败后才切下一个频道
     private val failedUrlsInCycle = mutableSetOf<String>()
 
-    // 记住每个频道上次能正常播放的源
     private val prefs by lazy {
         getSharedPreferences("easy_tv_last_source", Context.MODE_PRIVATE)
     }
@@ -168,6 +166,9 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
             setPadding(0, 0, 0, 0)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            isFocusable = true
+            isFocusableInTouchMode = true
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
 
         val gestureDetector = GestureDetector(
@@ -200,6 +201,7 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@MainActivity)
             setBackgroundColor(Color.parseColor("#CC000000"))
             visibility = View.GONE
+            isFocusable = true
         }
 
         resizeBtn = createOverlayButton("比例: 裁剪铺满") {
@@ -235,13 +237,104 @@ class MainActivity : AppCompatActivity() {
             addView(playerView)
             addView(channelList)
             addView(topBar)
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
 
         setContentView(root)
         applyResizeMode()
 
+        playerView.requestFocus()
+
         loadChannels()
         startSourceRefreshLoop()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val listFocused = channelList.visibility == View.VISIBLE && channelList.hasFocus()
+            val topBarFocused = topBar.visibility == View.VISIBLE && topBar.hasFocus()
+
+            if (topBarFocused) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        showChannelPanelAndFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_BACK -> {
+                        hideAllUi()
+                        return true
+                    }
+                    else -> return super.dispatchKeyEvent(event)
+                }
+            }
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (!listFocused) {
+                        showChannelPanelAndFocus()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    if (listFocused) {
+                        scheduleAutoHideUi()
+                        return super.dispatchKeyEvent(event)
+                    }
+                    switchChannel(-1)
+                    return true
+                }
+
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    if (listFocused) {
+                        scheduleAutoHideUi()
+                        return super.dispatchKeyEvent(event)
+                    }
+                    switchChannel(1)
+                    return true
+                }
+
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (listFocused) {
+                        hideAllUi()
+                        return true
+                    }
+                    switchToNextSource(auto = false)
+                    return true
+                }
+
+                KeyEvent.KEYCODE_MENU -> {
+                    if (listFocused) {
+                        switchToNextSource(auto = false)
+                    } else {
+                        showChannelPanelAndFocus()
+                    }
+                    return true
+                }
+
+                KeyEvent.KEYCODE_INFO -> {
+                    cycleResizeMode()
+                    return true
+                }
+
+                KeyEvent.KEYCODE_BACK -> {
+                    if (channelList.visibility == View.VISIBLE || topBar.visibility == View.VISIBLE) {
+                        hideAllUi()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+            }
+        }
+
+        return super.dispatchKeyEvent(event)
     }
 
     private fun hasSupportedAudio(): Boolean {
@@ -259,10 +352,7 @@ class MainActivity : AppCompatActivity() {
         cancelWatchdog()
         cancelBufferingWatchdog()
 
-        // 记住该频道当前可用的源
         prefs.edit().putString(channel.name, url).apply()
-
-        // 本轮已经成功，清空失败记录
         failedUrlsInCycle.clear()
     }
 
@@ -282,8 +372,7 @@ class MainActivity : AppCompatActivity() {
 
                 adapter = ChannelAdapter(channels) { channel, index ->
                     playChannel(channel, index)
-                    hideChannelPanel()
-                    hideTopBar()
+                    hideAllUi()
                 }
                 channelList.adapter = adapter
 
@@ -303,8 +392,7 @@ class MainActivity : AppCompatActivity() {
                         channels = list
                         adapter = ChannelAdapter(channels) { channel, index ->
                             playChannel(channel, index)
-                            hideChannelPanel()
-                            hideTopBar()
+                            hideAllUi()
                         }
                         channelList.adapter = adapter
                         adapter?.setSelectedIndex(currentChannelIndex)
@@ -391,12 +479,6 @@ class MainActivity : AppCompatActivity() {
         watchdogRunnable = null
     }
 
-    /**
-     * 自动失败处理：
-     * 1. 标记当前源失败；
-     * 2. 循环查找当前频道下一个未尝试的源；
-     * 3. 所有源都失败后才切换到下一个频道。
-     */
     private fun handleAutoSourceFailure() {
         val channel = currentChannel ?: return
 
@@ -427,7 +509,6 @@ class MainActivity : AppCompatActivity() {
             currentUrlIndex = nextIndex
             playUrl(urls[currentUrlIndex])
         } else {
-            // 当前频道所有直播源都已尝试且无法播放，切换到下一个频道
             failedUrlsInCycle.clear()
             switchChannel(1)
         }
@@ -445,6 +526,7 @@ class MainActivity : AppCompatActivity() {
         currentUrlIndex = (currentUrlIndex + 1) % channel.urls.size
         failedUrlsInCycle.remove(channel.urls[currentUrlIndex])
         playUrl(channel.urls[currentUrlIndex])
+        scheduleAutoHideUi()
     }
 
     private fun switchChannel(offset: Int) {
@@ -461,9 +543,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleChannelPanel() {
         if (channelList.visibility == View.VISIBLE) {
-            hideChannelPanel()
+            hideAllUi()
         } else {
-            showChannelPanel()
+            showChannelPanelAndFocus()
+        }
+    }
+
+    private fun showChannelPanelAndFocus() {
+        showTopBar()
+        showChannelPanel()
+        scheduleAutoHideUi()
+
+        if (channels.isEmpty() || adapter == null) {
+            channelList.requestFocus()
+            return
+        }
+
+        val index = currentChannelIndex.coerceIn(0, channels.lastIndex)
+        (channelList.layoutManager as? LinearLayoutManager)
+            ?.scrollToPositionWithOffset(index, 0)
+
+        channelList.post {
+            if (isFinishing) return@post
+            val vh = channelList.findViewHolderForAdapterPosition(index)
+            if (vh != null) {
+                vh.itemView.requestFocus()
+            } else {
+                channelList.postDelayed({
+                    if (!isFinishing) {
+                        val vh2 = channelList.findViewHolderForAdapterPosition(index)
+                        if (vh2 != null) vh2.itemView.requestFocus()
+                        else channelList.requestFocus()
+                    }
+                }, 80L)
+            }
         }
     }
 
@@ -475,14 +588,17 @@ class MainActivity : AppCompatActivity() {
         channelList.visibility = View.GONE
     }
 
+    private fun hideAllUi() {
+        hideChannelPanel()
+        hideTopBar()
+        playerView.requestFocus()
+    }
+
     private fun toggleTopBarAndList() {
         if (topBar.visibility == View.VISIBLE || channelList.visibility == View.VISIBLE) {
-            hideTopBar()
-            hideChannelPanel()
+            hideAllUi()
         } else {
-            showTopBar()
-            showChannelPanel()
-            scheduleAutoHideUi()
+            showChannelPanelAndFocus()
         }
     }
 
@@ -490,8 +606,7 @@ class MainActivity : AppCompatActivity() {
         autoHideUiRunnable?.let { mainHandler.removeCallbacks(it) }
         autoHideUiRunnable = Runnable {
             if (!isFinishing) {
-                hideTopBar()
-                hideChannelPanel()
+                hideAllUi()
             }
         }
         mainHandler.postDelayed(autoHideUiRunnable!!, 5_000L)
@@ -539,40 +654,32 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 marginStart = dp(8)
             }
+            setOnFocusChangeListener { view, hasFocus ->
+                view.setBackgroundColor(
+                    if (hasFocus) Color.parseColor("#3A6EA5")
+                    else Color.parseColor("#AA000000")
+                )
+            }
             setOnClickListener { onClick() }
         }
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_CHANNEL_UP -> {
-                switchChannel(1)
-                return true
-            }
-
-            KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                switchChannel(-1)
-                return true
-            }
-
-            KeyEvent.KEYCODE_MENU,
-            KeyEvent.KEYCODE_INFO -> {
-                switchToNextSource(auto = false)
-                return true
-            }
-        }
-
-        return super.onKeyDown(keyCode, event)
     }
 
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        if (currentFocus == null) {
+            playerView.requestFocus()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
+        if (hasFocus) {
+            hideSystemBars()
+            if (currentFocus == null) {
+                playerView.requestFocus()
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
