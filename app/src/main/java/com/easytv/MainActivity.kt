@@ -1,11 +1,12 @@
 package com.easytv
 
+import android.graphics.Color
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
-import androidx.leanback.widget.HorizontalGridView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -21,7 +22,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
     private lateinit var channelList: RecyclerView
-    private lateinit var adapter: ChannelAdapter
 
     private var channels: List<Channel> = emptyList()
     private var currentChannel: Channel? = null
@@ -31,20 +31,25 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         player = ExoPlayer.Builder(this).build()
+
         playerView = PlayerView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             player = this@MainActivity.player
+            useController = false
         }
 
         channelList = RecyclerView(this).apply {
-            layoutParams = RecyclerView.LayoutParams(
-                dp(260), ViewGroup.LayoutParams.MATCH_PARENT
+            layoutParams = FrameLayout.LayoutParams(
+                dp(280),
+                ViewGroup.LayoutParams.MATCH_PARENT
             )
             layoutManager = LinearLayoutManager(this@MainActivity)
-            setBackgroundColor(0xCC000000.toInt())
+            setBackgroundColor(Color.parseColor("#CC000000"))
+            isFocusable = true
+            requestFocus()
         }
 
         val root = FrameLayout(this).apply {
@@ -58,11 +63,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadChannels() {
         CoroutineScope(Dispatchers.IO).launch {
-            val list = M3uParser.load()
+            val list = M3uParser.loadWithFallback()
             withContext(Dispatchers.Main) {
                 channels = list
-                adapter = ChannelAdapter(channels) { channel -> playChannel(channel) }
-                channelList.adapter = adapter
+                channelList.adapter = ChannelAdapter(channels) { channel ->
+                    playChannel(channel)
+                    hideChannelList()
+                }
+                channels.firstOrNull()?.let { playChannel(it) }
             }
         }
     }
@@ -83,28 +91,74 @@ class MainActivity : AppCompatActivity() {
     private fun switchToNextSource() {
         val channel = currentChannel ?: return
         if (channel.urls.size <= 1) return
+
         currentUrlIndex = (currentUrlIndex + 1) % channel.urls.size
         playUrl(channel.urls[currentUrlIndex])
     }
 
+    private fun switchChannel(offset: Int) {
+        if (channels.isEmpty()) return
+
+        val currentIndex = channels.indexOfFirst { it.name == currentChannel?.name }
+        val nextIndex = if (currentIndex < 0) {
+            if (offset >= 0) 0 else channels.lastIndex
+        } else {
+            (currentIndex + offset + channels.size) % channels.size
+        }
+
+        playChannel(channels[nextIndex])
+    }
+
+    private fun showChannelList() {
+        channelList.visibility = View.VISIBLE
+        channelList.requestFocus()
+    }
+
+    private fun hideChannelList() {
+        channelList.visibility = View.GONE
+        playerView.requestFocus()
+    }
+
+    private fun toggleChannelList() {
+        if (channelList.visibility == View.VISIBLE) {
+            hideChannelList()
+        } else {
+            showChannelList()
+        }
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                channelList.visibility =
-                    if (channelList.visibility == android.view.View.VISIBLE)
-                        android.view.View.GONE
-                    else android.view.View.VISIBLE
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MENU -> {
+                toggleChannelList()
                 return true
             }
-            KeyEvent.KEYCODE_MENU -> {
+
+            KeyEvent.KEYCODE_CHANNEL_UP -> {
+                switchChannel(1)
+                return true
+            }
+
+            KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                switchChannel(-1)
+                return true
+            }
+
+            KeyEvent.KEYCODE_INFO -> {
                 switchToNextSource()
                 return true
             }
-            KeyEvent.KEYCODE_DPAD_CENTER -> {
-                channelList.visibility = android.view.View.VISIBLE
-                return true
+
+            KeyEvent.KEYCODE_BACK -> {
+                if (channelList.visibility == View.VISIBLE) {
+                    hideChannelList()
+                    return true
+                }
             }
         }
+
         return super.onKeyDown(keyCode, event)
     }
 
