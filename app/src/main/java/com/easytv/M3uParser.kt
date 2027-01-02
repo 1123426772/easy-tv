@@ -52,11 +52,15 @@ object M3uParser {
         "https://fastly.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
         "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8",
 
-        // 潮汕地区专用源
+        // IPv6 / 4K 双栈源
+        "https://live.zbds.top/tv/iptv6.m3u",
+        "https://gh-proxy.org/https://raw.githubusercontent.com/zzgpy1/ipv6-iptv/main/iptv6.m3u",
+
+        // 潮汕订阅源
         "https://raw.githubusercontent.com/a1461750564/chaoshan-tv-sources/main/builtin_iptv.txt",
         "https://cdn.jsdelivr.net/gh/a1461750564/chaoshan-tv-sources@main/builtin_iptv.txt",
 
-        // 广东 IPTV 补充源（含潮州公共等）
+        // 广东 IPTV 补充
         "https://cdn.jsdelivr.net/gh/SMXCXLM/Guangdong-IPTV@main/province/alive.m3u",
         "https://raw.githubusercontent.com/SMXCXLM/Guangdong-IPTV/main/province/alive.m3u"
     )
@@ -95,7 +99,7 @@ object M3uParser {
         "西藏卫视", "重庆卫视", "厦门卫视", "兵团卫视"
     )
 
-    // 潮汕地方台标准名
+    // 潮汕地方台标准名与别名
     private val chaoshanChannels = linkedMapOf(
         "潮州综合" to "潮州综合",
         "潮州公共" to "潮州公共",
@@ -103,12 +107,22 @@ object M3uParser {
         "汕头综合" to "汕头综合",
         "汕头生活" to "汕头生活",
         "汕头经济生活" to "汕头生活",
+        "汕头一台" to "汕头综合",
         "揭阳综合" to "揭阳综合",
         "揭阳生活" to "揭阳生活",
+        "揭阳公共" to "揭阳生活",
         "普宁台" to "普宁台",
         "普宁综合" to "普宁台",
         "揭西台" to "揭西台",
         "揭西综合" to "揭西台"
+    )
+
+    private val chaoshanFallback = linkedMapOf(
+        "潮州" to "潮州综合",
+        "汕头" to "汕头综合",
+        "揭阳" to "揭阳综合",
+        "揭西" to "揭西台",
+        "普宁" to "普宁台"
     )
 
     private val lowQualityKeywords = listOf(
@@ -210,7 +224,8 @@ object M3uParser {
                     scores[item.url] = item.score
                 }
 
-                if (!channel.urls.contains(item.url) && channel.urls.size < 20) {
+                // 上限放宽到 30，容纳更多 IPv6/4K 线路
+                if (!channel.urls.contains(item.url) && channel.urls.size < 30) {
                     channel.urls.add(item.url)
                 }
             }
@@ -235,8 +250,13 @@ object M3uParser {
             return null
         }
 
-        // 潮汕地方台优先匹配
+        // 潮汕地方台：先精确别名，再兜底
         for ((alias, standard) in chaoshanChannels) {
+            if (name.contains(alias)) {
+                return standard
+            }
+        }
+        for ((alias, standard) in chaoshanFallback) {
             if (name.contains(alias)) {
                 return standard
             }
@@ -289,7 +309,6 @@ object M3uParser {
     }
 
     private fun channelSortKey(name: String): Int {
-        // 潮汕地方台排在央视和卫视之后，这里给一个较大的区间
         if (name in chaoshanChannels.values) {
             return 500 + chaoshanChannels.values.indexOf(name)
         }
