@@ -38,6 +38,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 class MainActivity : AppCompatActivity() {
 
@@ -71,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var autoHideUiRunnable: Runnable? = null
 
     private var sourceRefreshJob: Job? = null
+    private var cacheRefreshJob: Job? = null
 
     private val resizeModes = listOf(
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "裁剪铺满",
@@ -242,101 +245,90 @@ class MainActivity : AppCompatActivity() {
 
         playerView.requestFocus()
 
-        loadChannels()
+        // 优先读取缓存，立即展示并播放，消除启动等待
+        val cached = loadChannelsFromCache()
+        if (!cached.isNullOrEmpty()) {
+            applyChannelList(cached, playFirst = true)
+        }
+
+        // 后台静默刷新直播源，完成后更新缓存和列表
+        startCacheRefresh()
+
+        // 每 6 小时定时刷新
         startSourceRefreshLoop()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            val listFocused = channelList.visibility == View.VISIBLE && channelList.hasFocus()
-            val topBarFocused = topBar.visibility == View.VISIBLE && topBar.hasFocus()
+    private fun applyChannelList(list: List<Channel>, playFirst: Boolean) {
+        if (list.isEmpty()) return
 
-            if (topBarFocused) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        showChannelPanelAndFocus()
-                        return true
-                    }
-                    KeyEvent.KEYCODE_BACK -> {
-                        hideAllUi()
-                        return true
-                    }
-                    else -> return super.dispatchKeyEvent(event)
-                }
+        val previousChannelName = currentChannel?.name
+        channels = list
+
+        adapter = ChannelAdapter(channels) { channel, index ->
+            playChannel(channel, index)
+            hideAllUi()
+        }
+        channelList.adapter = adapter
+
+        if (playFirst || currentChannel == null) {
+            playChannel(channels.first(), 0)
+        } else {
+            val idx = channels.indexOfFirst { it.name == previousChannelName }
+            if (idx >= 0) {
+                adapter?.setSelectedIndex(idx)
+                currentChannelIndex = idx
+                currentChannel = channels[idx]
+            } else {
+                playChannel(channels.first(), 0)
             }
+        }
+    }
 
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_CENTER,
-                KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (!listFocused) {
-                        showChannelPanelAndFocus()
-                        return true
+    private fun startCacheRefresh() {
+        cacheRefreshJob?.cancel()
+        cacheRefreshJob = CoroutineScope(Dispatchers.IO).launch {
+            val fresh = M3uParser.loadAll()
+            if (fresh.isNotEmpty()) {
+                saveChannelsToCache(fresh)
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing) {
+                        applyChannelList(fresh, playFirst = currentChannel == null)
                     }
-                    return super.dispatchKeyEvent(event)
-                }
-
-                KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_CHANNEL_UP -> {
-                    if (listFocused) {
-                        scheduleAutoHideUi()
-                        return super.dispatchKeyEvent(event)
-                    }
-                    if (event.repeatCount == 0) {
-                        switchChannel(-1)
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                    if (listFocused) {
-                        scheduleAutoHideUi()
-                        return super.dispatchKeyEvent(event)
-                    }
-                    if (event.repeatCount == 0) {
-                        switchChannel(1)
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_DPAD_LEFT,
-                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (listFocused) {
-                        hideAllUi()
-                        return true
-                    }
-                    if (event.repeatCount == 0) {
-                        switchToNextSource(auto = false)
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_MENU -> {
-                    if (listFocused) {
-                        switchToNextSource(auto = false)
-                    } else {
-                        showChannelPanelAndFocus()
-                    }
-                    return true
-                }
-
-                KeyEvent.KEYCODE_INFO -> {
-                    cycleResizeMode()
-                    return true
-                }
-
-                KeyEvent.KEYCODE_BACK -> {
-                    if (channelList.visibility == View.VISIBLE || topBar.visibility == View.VISIBLE) {
-                        hideAllUi()
-                        return true
-                    }
-                    return super.dispatchKeyEvent(event)
                 }
             }
         }
+    }
 
-        return super.dispatchKeyEvent(event)
+    private fun saveChannelsToCache(list: List<Channel>) {
+        val arr = JSONArray()
+        list.forEach { ch ->
+            val obj = JSONObject()
+            obj.put("name", ch.name)
+            obj.put("group", ch.group)
+            obj.put("urls", JSONArray(ch.urls))
+            arr.put(obj)
+        }
+        prefs.edit().putString("cached_channels", arr.toString()).apply()
+    }
+
+    private fun loadChannelsFromCache(): List<Channel>? {
+        val str = prefs.getString("cached_channels", null) ?: return null
+        return try {
+            val arr = JSONArray(str)
+            val list = mutableListOf<Channel>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val urls = mutableListOf<String>()
+                val urlArr = obj.getJSONArray("urls")
+                for (j in 0 until urlArr.length()) {
+                    urls.add(urlArr.getString(j))
+                }
+                list.add(Channel(obj.getString("name"), obj.getString("group"), urls))
+            }
+            list
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun hasSupportedAudio(): Boolean {
@@ -371,31 +363,6 @@ class MainActivity : AppCompatActivity() {
         failedUrlsInCycle.clear()
     }
 
-    private fun loadChannels() {
-        CoroutineScope(Dispatchers.IO).launch {
-            val list = M3uParser.loadAll()
-            withContext(Dispatchers.Main) {
-                channels = list
-                if (channels.isEmpty()) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "直播源加载失败，请检查网络",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@withContext
-                }
-
-                adapter = ChannelAdapter(channels) { channel, index ->
-                    playChannel(channel, index)
-                    hideAllUi()
-                }
-                channelList.adapter = adapter
-
-                playChannel(channels.first(), 0)
-            }
-        }
-    }
-
     private fun startSourceRefreshLoop() {
         sourceRefreshJob?.cancel()
         sourceRefreshJob = CoroutineScope(Dispatchers.IO).launch {
@@ -403,14 +370,11 @@ class MainActivity : AppCompatActivity() {
                 delay(6 * 60 * 60 * 1000L)
                 val list = M3uParser.loadAll()
                 if (list.isNotEmpty()) {
+                    saveChannelsToCache(list)
                     withContext(Dispatchers.Main) {
-                        channels = list
-                        adapter = ChannelAdapter(channels) { channel, index ->
-                            playChannel(channel, index)
-                            hideAllUi()
+                        if (!isFinishing) {
+                            applyChannelList(list, playFirst = false)
                         }
-                        channelList.adapter = adapter
-                        adapter?.setSelectedIndex(currentChannelIndex)
                     }
                 }
             }
@@ -687,6 +651,99 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val listFocused = channelList.visibility == View.VISIBLE && channelList.hasFocus()
+            val topBarFocused = topBar.visibility == View.VISIBLE && topBar.hasFocus()
+
+            if (topBarFocused) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        showChannelPanelAndFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_BACK -> {
+                        hideAllUi()
+                        return true
+                    }
+                    else -> return super.dispatchKeyEvent(event)
+                }
+            }
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (!listFocused) {
+                        showChannelPanelAndFocus()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    if (listFocused) {
+                        scheduleAutoHideUi()
+                        return super.dispatchKeyEvent(event)
+                    }
+                    if (event.repeatCount == 0) {
+                        switchChannel(-1)
+                    }
+                    return true
+                }
+
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    if (listFocused) {
+                        scheduleAutoHideUi()
+                        return super.dispatchKeyEvent(event)
+                    }
+                    if (event.repeatCount == 0) {
+                        switchChannel(1)
+                    }
+                    return true
+                }
+
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (listFocused) {
+                        hideAllUi()
+                        return true
+                    }
+                    if (event.repeatCount == 0) {
+                        switchToNextSource(auto = false)
+                    }
+                    return true
+                }
+
+                KeyEvent.KEYCODE_MENU -> {
+                    if (listFocused) {
+                        switchToNextSource(auto = false)
+                    } else {
+                        showChannelPanelAndFocus()
+                    }
+                    return true
+                }
+
+                KeyEvent.KEYCODE_INFO -> {
+                    cycleResizeMode()
+                    return true
+                }
+
+                KeyEvent.KEYCODE_BACK -> {
+                    if (channelList.visibility == View.VISIBLE || topBar.visibility == View.VISIBLE) {
+                        hideAllUi()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+            }
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         hideSystemBars()
@@ -719,6 +776,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         sourceRefreshJob?.cancel()
+        cacheRefreshJob?.cancel()
         cancelWatchdog()
         cancelBufferingWatchdog()
         hideTopBar()
