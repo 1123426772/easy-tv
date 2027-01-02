@@ -52,15 +52,15 @@ object M3uParser {
         "https://fastly.jsdelivr.net/gh/best-fan/iptv-sources@master/cn_province.m3u8",
         "https://gh-proxy.org/https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_province.m3u8",
 
-        // IPv6 / 4K 双栈源
+        // IPv6 / 4K
         "https://live.zbds.top/tv/iptv6.m3u",
         "https://gh-proxy.org/https://raw.githubusercontent.com/zzgpy1/ipv6-iptv/main/iptv6.m3u",
 
-        // 潮汕订阅源
+        // 潮汕订阅（保留，用于发现新的 HTTP 线路）
         "https://raw.githubusercontent.com/a1461750564/chaoshan-tv-sources/main/builtin_iptv.txt",
         "https://cdn.jsdelivr.net/gh/a1461750564/chaoshan-tv-sources@main/builtin_iptv.txt",
 
-        // 广东 IPTV 补充
+        // 广东 IPTV 补充（含揭阳等）
         "https://cdn.jsdelivr.net/gh/SMXCXLM/Guangdong-IPTV@main/province/alive.m3u",
         "https://raw.githubusercontent.com/SMXCXLM/Guangdong-IPTV/main/province/alive.m3u"
     )
@@ -71,6 +71,42 @@ object M3uParser {
         .callTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    // ===== 潮汕频道硬编码直连源 =====
+    // 来源：恩山论坛及 GitHub Issues 中公开的 HTTP 直链，不依赖订阅源
+    private val chaoshanHardcodedUrls: Map<String, List<String>> = mapOf(
+        "潮州综合" to listOf(
+            "http://vod-zjst-time.sobeylive.com/czbtv2019/czzhpd.m3u8",
+            "http://120.86.230.81:9003/hls/1/index.m3u8"
+        ),
+        "潮州公共" to listOf(
+            "http://vod-zjst-time.sobeylive.com/czbtv2019/czggpd.m3u8"
+        ),
+        "潮州民生" to listOf(
+            "http://120.86.230.81:9003/hls/2/index.m3u8"
+        ),
+        "汕头综合" to listOf(
+            "http://120.86.230.81:9003/hls/3/index.m3u8",
+            "http://119.140.58.190:9901/hls/4/index.m3u8",
+            "http://113.64.146.48:1688/hls/3/index.m3u8"
+        ),
+        "汕头生活" to listOf(
+            "http://119.140.58.190:9901/hls/5/index.m3u8"
+        ),
+        "揭阳综合" to listOf(
+            "http://119.140.58.190:9901/hls/2/index.m3u8",
+            "http://119.140.58.190:9901/hls/10/index.m3u8"
+        ),
+        "揭阳生活" to listOf(
+            "http://119.140.58.190:9901/hls/1/index.m3u8"
+        ),
+        "普宁台" to listOf(
+            "http://120.86.230.81:9003/hls/5/index.m3u8"
+        ),
+        "揭西台" to listOf(
+            "http://120.86.230.81:9003/hls/6/index.m3u8"
+        )
+    )
 
     // 卫视别名
     private val satelliteAliases = linkedMapOf(
@@ -99,18 +135,22 @@ object M3uParser {
         "西藏卫视", "重庆卫视", "厦门卫视", "兵团卫视"
     )
 
-    // 潮汕地方台标准名与别名
+    // 潮汕频道标准名与别名（扩展匹配）
     private val chaoshanChannels = linkedMapOf(
         "潮州综合" to "潮州综合",
         "潮州公共" to "潮州公共",
         "潮州民生" to "潮州民生",
+        "朝州台" to "潮州综合",
+        "潮州台" to "潮州综合",
         "汕头综合" to "汕头综合",
         "汕头生活" to "汕头生活",
         "汕头经济生活" to "汕头生活",
         "汕头一台" to "汕头综合",
+        "汕头1" to "汕头综合",
         "揭阳综合" to "揭阳综合",
         "揭阳生活" to "揭阳生活",
         "揭阳公共" to "揭阳生活",
+        "揭阳台" to "揭阳综合",
         "普宁台" to "普宁台",
         "普宁综合" to "普宁台",
         "揭西台" to "揭西台",
@@ -119,6 +159,7 @@ object M3uParser {
 
     private val chaoshanFallback = linkedMapOf(
         "潮州" to "潮州综合",
+        "朝州" to "潮州综合",
         "汕头" to "汕头综合",
         "揭阳" to "揭阳综合",
         "揭西" to "揭西台",
@@ -137,7 +178,38 @@ object M3uParser {
             }
         }.awaitAll()
 
-        mergeAll(results)
+        val merged = mergeAll(results)
+        injectChaoshanHardcoded(merged)
+    }
+
+    /**
+     * 把硬编码的潮汕直连 URL 注入到对应频道。
+     * 如果订阅源里已经出现了该频道，把硬编码 URL 追加到其 urls 列表；
+     * 如果订阅源里没有出现，则新建该频道。
+     */
+    private fun injectChaoshanHardcoded(channels: List<Channel>): List<Channel> {
+        val list = channels.toMutableList()
+
+        chaoshanHardcodedUrls.forEach { (channelName, urls) ->
+            val existing = list.firstOrNull { it.name == channelName }
+            if (existing != null) {
+                urls.forEach { url ->
+                    if (!existing.urls.contains(url) && existing.urls.size < 30) {
+                        existing.urls.add(0, url) // 硬编码源排在前面优先尝试
+                    }
+                }
+            } else {
+                val newChannel = Channel(channelName, "潮汕")
+                urls.forEach { url ->
+                    if (newChannel.urls.size < 30) {
+                        newChannel.urls.add(url)
+                    }
+                }
+                list.add(newChannel)
+            }
+        }
+
+        return list.sortedWith(compareBy({ channelSortKey(it.name) }, { it.name }))
     }
 
     private fun loadAndParse(url: String): List<RawItem> {
@@ -224,7 +296,6 @@ object M3uParser {
                     scores[item.url] = item.score
                 }
 
-                // 上限放宽到 30，容纳更多 IPv6/4K 线路
                 if (!channel.urls.contains(item.url) && channel.urls.size < 30) {
                     channel.urls.add(item.url)
                 }
@@ -245,7 +316,6 @@ object M3uParser {
 
         val upper = name.uppercase()
 
-        // 排除非主频道
         if (name.contains("国际") || name.contains("海外") || name.contains("剧场")) {
             return null
         }
@@ -309,6 +379,10 @@ object M3uParser {
     }
 
     private fun channelSortKey(name: String): Int {
+        // 潮汕地方台排在央视和卫视之后
+        if (name in chaoshanHardcodedUrls.keys) {
+            return 500 + chaoshanHardcodedUrls.keys.indexOf(name)
+        }
         if (name in chaoshanChannels.values) {
             return 500 + chaoshanChannels.values.indexOf(name)
         }
