@@ -56,11 +56,11 @@ object M3uParser {
         "https://live.zbds.top/tv/iptv6.m3u",
         "https://gh-proxy.org/https://raw.githubusercontent.com/zzgpy1/ipv6-iptv/main/iptv6.m3u",
 
-        // 潮汕订阅（保留，用于发现新的 HTTP 线路）
+        // 潮汕订阅（每日自动重测，用于发现新的 HTTP 线路）
         "https://raw.githubusercontent.com/a1461750564/chaoshan-tv-sources/main/builtin_iptv.txt",
         "https://cdn.jsdelivr.net/gh/a1461750564/chaoshan-tv-sources@main/builtin_iptv.txt",
 
-        // 广东 IPTV 补充（含揭阳等）
+        // 广东 IPTV 补充
         "https://cdn.jsdelivr.net/gh/SMXCXLM/Guangdong-IPTV@main/province/alive.m3u",
         "https://raw.githubusercontent.com/SMXCXLM/Guangdong-IPTV/main/province/alive.m3u"
     )
@@ -72,39 +72,64 @@ object M3uParser {
         .retryOnConnectionFailure(true)
         .build()
 
-    // ===== 潮汕频道硬编码直连源 =====
-    // 来源：恩山论坛及 GitHub Issues 中公开的 HTTP 直链，不依赖订阅源
+    // ===== 潮汕频道硬编码直连源（扩充版） =====
     private val chaoshanHardcodedUrls: Map<String, List<String>> = mapOf(
         "潮州综合" to listOf(
+            // iptv-org 公开索引（HLS，较稳定）
+            "http://113.64.146.48:1688/hls/3/index.m3u8",
+            // 恩山论坛 tsfile 线路
+            "http://www.zzlag.top:9087/tsfile/live/1066_1.m3u8?key=txiptv",
+            // 潮州官方 CDN
             "http://vod-zjst-time.sobeylive.com/czbtv2019/czzhpd.m3u8",
+            "http://time-vod-qhlive.sobeylive.com/czbtv2019/czzhpd.m3u8",
+            // biaozhun114 代理
+            "http://biaozhun114.com/tv/iptv2.php?id=1",
+            // 120.86.230.81 线路（潮州/汕头/揭阳综合池）
             "http://120.86.230.81:9003/hls/1/index.m3u8"
         ),
         "潮州公共" to listOf(
-            "http://vod-zjst-time.sobeylive.com/czbtv2019/czggpd.m3u8"
+            "http://113.64.146.48:1688/hls/4/index.m3u8",
+            "http://www.zzlag.top:9087/tsfile/live/1009_1.m3u8?key=txiptv",
+            "http://vod-zjst-time.sobeylive.com/czbtv2019/czggpd.m3u8",
+            "http://biaozhun114.com/tv/iptv2.php?id=2"
         ),
         "潮州民生" to listOf(
-            "http://120.86.230.81:9003/hls/2/index.m3u8"
+            "http://120.86.230.81:9003/hls/2/index.m3u8",
+            "http://27.41.247.251:9003/hls/47/index.m3u8",
+            // 广东电信组播 HTTP 代理
+            "http://gddx.zubo.cc.cd:8888/rtp/239.253.43.75:5146"
         ),
         "汕头综合" to listOf(
+            // 汕头官方 CDN（HLS）
+            "https://sttv-tsl.cutv.com/lKGXIQa/23sl5G0.m3u8",
+            // 汕头综合高清 HLS
+            "http://211.97.63.3:801/hls/81/index.m3u8",
+            // 120.86.230.81 线路
             "http://120.86.230.81:9003/hls/3/index.m3u8",
-            "http://119.140.58.190:9901/hls/4/index.m3u8",
-            "http://113.64.146.48:1688/hls/3/index.m3u8"
+            // 113.117.74.47 揭阳电信池（含汕头台）
+            "http://113.117.74.47:8081/hls/24/index.m3u8"
         ),
         "汕头生活" to listOf(
-            "http://119.140.58.190:9901/hls/5/index.m3u8"
+            "http://119.140.58.190:9901/hls/5/index.m3u8",
+            "http://113.117.74.47:8081/hls/24/index.m3u8"
         ),
         "揭阳综合" to listOf(
             "http://119.140.58.190:9901/hls/2/index.m3u8",
-            "http://119.140.58.190:9901/hls/10/index.m3u8"
+            "http://113.117.74.47:8081/hls/21/index.m3u8",
+            "http://120.86.230.81:9003/hls/10/index.m3u8"
         ),
         "揭阳生活" to listOf(
-            "http://119.140.58.190:9901/hls/1/index.m3u8"
+            "http://119.140.58.190:9901/hls/1/index.m3u8",
+            "http://113.117.74.47:8081/hls/22/index.m3u8" // 揭阳公共
         ),
         "普宁台" to listOf(
-            "http://120.86.230.81:9003/hls/5/index.m3u8"
+            "http://120.86.230.81:9003/hls/5/index.m3u8",
+            "http://113.117.74.47:8081/hls/19/index.m3u8" // 同池普宁
         ),
         "揭西台" to listOf(
-            "http://120.86.230.81:9003/hls/6/index.m3u8"
+            "http://120.86.230.81:9003/hls/6/index.m3u8",
+            "http://113.117.74.47:8081/hls/19/index.m3u8", // 揭西台
+            "http://113.117.74.47:8081/hls/39/index.m3u8"  // 揭西高清
         )
     )
 
@@ -154,7 +179,8 @@ object M3uParser {
         "普宁台" to "普宁台",
         "普宁综合" to "普宁台",
         "揭西台" to "揭西台",
-        "揭西综合" to "揭西台"
+        "揭西综合" to "揭西台",
+        "揭西高清" to "揭西台"
     )
 
     private val chaoshanFallback = linkedMapOf(
@@ -182,11 +208,6 @@ object M3uParser {
         injectChaoshanHardcoded(merged)
     }
 
-    /**
-     * 把硬编码的潮汕直连 URL 注入到对应频道。
-     * 如果订阅源里已经出现了该频道，把硬编码 URL 追加到其 urls 列表；
-     * 如果订阅源里没有出现，则新建该频道。
-     */
     private fun injectChaoshanHardcoded(channels: List<Channel>): List<Channel> {
         val list = channels.toMutableList()
 
@@ -195,7 +216,7 @@ object M3uParser {
             if (existing != null) {
                 urls.forEach { url ->
                     if (!existing.urls.contains(url) && existing.urls.size < 30) {
-                        existing.urls.add(0, url) // 硬编码源排在前面优先尝试
+                        existing.urls.add(0, url)
                     }
                 }
             } else {
@@ -320,7 +341,6 @@ object M3uParser {
             return null
         }
 
-        // 潮汕地方台：先精确别名，再兜底
         for ((alias, standard) in chaoshanChannels) {
             if (name.contains(alias)) {
                 return standard
@@ -332,7 +352,6 @@ object M3uParser {
             }
         }
 
-        // CCTV
         if (Regex("CCTV[\\s-]?4K", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
             return "CCTV-4K"
         }
@@ -350,7 +369,6 @@ object M3uParser {
             return if (num in 1..17) "CCTV-$num$plus" else null
         }
 
-        // 卫视
         val cleaned = name.replace(" ", "").replace("-", "").replace("_", "")
         if (!cleaned.contains("卫视")) return null
 
@@ -379,7 +397,6 @@ object M3uParser {
     }
 
     private fun channelSortKey(name: String): Int {
-        // 潮汕地方台排在央视和卫视之后
         if (name in chaoshanHardcodedUrls.keys) {
             return 500 + chaoshanHardcodedUrls.keys.indexOf(name)
         }
